@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+/build/
+/dist/
+/platform-tools/
+/platform-tools.zip
+/*.spec

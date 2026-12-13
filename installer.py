@@ -1,0 +1,463 @@
+"""Local, single-user Windows installer for Manul."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlsplit
+
+
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+ADB = ROOT / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
+API = "https://api.github.com/repos/a0556750456-eng/CLAUDE.md/releases"
+PACKAGE = "com.manul.lock"
+ADMIN = [f"{PACKAGE}/.admin.ManulDeviceAdminReceiver", f"{PACKAGE}/.ManulDeviceAdminReceiver"]
+SERVICES = [
+    [f"{PACKAGE}/.service.ManulAccessibilityService"],
+    [f"{PACKAGE}/.SettingsAndShadeAccessibilityService",
+     f"{PACKAGE}/.WhatsAppGuardAccessibilityService",
+     f"{PACKAGE}/.MediaAndKeywordAccessibilityService"],
+]
+MAX_APK = 2 * 1024 * 1024 * 1024
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class InstallerError(Exception):
+    pass
+
+
+def command(args, timeout=30):
+    try:
+        result = subprocess.run(
+            [str(ADB), *args], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InstallerError(f"לא ניתן להפעיל ADB או שהפעולה ארכה זמן רב מדי: {exc}") from exc
+    output = (result.stdout + "\n" + result.stderr).strip()
+    if result.returncode or re.search(r"(?im)^(?:error:|exception|security exception|failure\b)", output):
+        raise InstallerError(output or f"ADB נכשל (קוד {result.returncode})")
+    return output
+
+
+def adb(serial, *args, timeout=30):
+    return command(["-s", serial, *args], timeout)
+
+
+def parse_devices(output):
+    devices = []
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[0] == "List" or parts[0].startswith("*"):
+            continue
+        props = dict(p.split(":", 1) for p in parts[2:] if ":" in p)
+        devices.append({"serial": parts[0], "state": parts[1],
+                        "model": props.get("model", "").replace("_", " ")})
+    return devices
+
+
+def parse_accounts(output):
+    lines = output.splitlines()
+    sections = []
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r"\s*Accounts:\s*(\d+)\s*", line)
+        if not match:
+            continue
+        count = int(match.group(1))
+        accounts = []
+        for entry in lines[index + 1:index + 1 + count]:
+            account = re.fullmatch(r"\s*Account \{name=(.*), type=(.*)\}\s*", entry)
+            if not account:
+                raise InstallerError("לא ניתן לפענח את רשימת החשבונות; יש לבדוק אותה ידנית במכשיר.")
+            accounts.append({"name": account.group(1), "type": account.group(2)})
+        if len(accounts) != count:
+            raise InstallerError("רשימת החשבונות שהתקבלה אינה מלאה.")
+        sections.extend(accounts)
+    if not any(re.fullmatch(r"\s*Accounts:\s*\d+\s*", line) for line in lines):
+        raise InstallerError("Android לא החזיר רשימת חשבונות מוכרת; לא ניתן לוודא מוכנות.")
+    return sections
+
+
+def parse_owners(output):
+    match = re.search(r"(?m)^\s*(\d+)\s+owners?:\s*$", output)
+    if not match:
+        raise InstallerError("Android לא תמך בבדיקת בעלי המכשיר או החזיר תשובה לא מוכרת: " + output)
+    count = int(match.group(1))
+    lines = re.findall(r"(?m)^\s*User\s+\d+:\s+admin=.*$", output)
+    if len(lines) != count:
+        raise InstallerError("רשימת בעלי המכשיר שהתקבלה אינה מלאה: " + output)
+    return [line.strip() for line in lines if re.search(r"(?:^|,)DeviceOwner(?:,|$)", line)]
+
+
+def preflight(serial):
+    devices = parse_devices(command(["devices", "-l"]))
+    if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
+        raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר. חברו אותו ואשרו את הבקשה בטלפון.")
+    accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
+    owners = parse_owners(adb(serial, "shell", "dpm", "list-owners"))
+    return accounts, owners
+
+
+def find_components(dump):
+    def present(component):
+        short = component.split("/", 1)[1]
+        full = PACKAGE + short
+        return component in dump or full in dump
+
+    admin = next((candidate for candidate in ADMIN if present(candidate)), None)
+    services = next((group for group in SERVICES if all(present(c) for c in group)), None)
+    if not admin or not services:
+        raise InstallerError("רכיבי הניהול או הנגישות של מנעול לא נמצאו ב-APK שהותקן. ודאו שבחרתם גרסה תואמת.")
+    return admin, services
+
+
+def request_json(url):
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "Manul-Installer",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return json.load(response)
+
+
+def latest_release():
+    try:
+        return request_json(API + "/latest")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+    releases = request_json(API + "?per_page=100")
+    release = next((r for r in releases if not r.get("draft") and r.get("prerelease")), None)
+    if not release:
+        raise InstallerError("לא נמצאה גרסה רשמית או גרסת ניסיון זמינה ב-GitHub.")
+    return release
+
+
+class State:
+    def __init__(self, directory):
+        self.lock = threading.RLock()
+        self.directory = Path(directory)
+        self.data = {"devices": [], "device_error": "", "apk": "", "apk_label": "",
+                     "job": "", "progress": 0, "message": "", "error": "",
+                     "checks": None, "success": False, "owner_set": False}
+        self.last_heartbeat = time.monotonic()
+        self.close_requested = None
+        self.seen = False
+        self.stopping = threading.Event()
+
+    def set(self, **values):
+        with self.lock:
+            self.data.update(values)
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.data)
+
+    def start_job(self, name, func, *args):
+        with self.lock:
+            if self.data["job"]:
+                raise InstallerError("פעולה אחרת כבר מתבצעת.")
+            self.data.update(job=name, progress=0, message="", error="", success=False, owner_set=False)
+            threading.Thread(target=self._run, args=(func, *args), daemon=True).start()
+
+    def _run(self, func, *args):
+        try:
+            func(*args)
+        except Exception as exc:
+            detail = str(exc) or "שגיאה לא מוכרת."
+            partial = (" בעל המכשיר כבר הוגדר וייתכן שחלק מהשינויים בוצעו. "
+                       "בדקו את המכשיר לפני ניסיון נוסף.") if self.snapshot()["owner_set"] else ""
+            self.set(error=f"הפעולה נכשלה: {detail}{partial}", message="")
+        finally:
+            self.set(job="")
+
+    def select_file(self, path, label):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise InstallerError("קובץ ה-APK ריק או אינו קיים.")
+        self.set(apk=str(path), apk_label=label, checks=None, error="", success=False)
+
+    def download(self):
+        self.set(message="מחפשים את הגרסה העדכנית ב-GitHub…", apk="", apk_label="", checks=None)
+        release = latest_release()
+        asset = next((a for a in release.get("assets", []) if a.get("name") == "app-release.apk"), None)
+        if not asset:
+            raise InstallerError("בגרסה העדכנית לא נמצא הקובץ app-release.apk. אפשר לבחור קובץ מקומי.")
+        url = asset.get("browser_download_url", "")
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname != "github.com":
+            raise InstallerError("כתובת הורדת ה-APK אינה כתובת GitHub מאובטחת.")
+        req = urllib.request.Request(url, headers={"User-Agent": "Manul-Installer"})
+        path = self.directory / "download.apk"
+        size = asset.get("size", 0)
+        if not isinstance(size, int) or size <= 0 or size > MAX_APK:
+            raise InstallerError("גודל ה-APK ב-GitHub אינו תקין.")
+        digest = hashlib.sha256()
+        downloaded = 0
+        with urllib.request.urlopen(req, timeout=60) as response, path.open("wb") as target:
+            while True:
+                chunk = response.read(256 * 1024)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                if downloaded > size or downloaded > MAX_APK:
+                    raise InstallerError("הקובץ שהורד גדול מהצפוי.")
+                target.write(chunk)
+                digest.update(chunk)
+                self.set(progress=int(downloaded * 100 / size), message="מורידים את קובץ ההתקנה…")
+        if downloaded != size:
+            raise InstallerError("ההורדה לא הושלמה. נסו שוב.")
+        expected = asset.get("digest")
+        if expected and expected != "sha256:" + digest.hexdigest():
+            raise InstallerError("בדיקת השלמות של קובץ ההתקנה נכשלה.")
+        self.select_file(path, f"GitHub {release.get('tag_name', '')} · app-release.apk")
+        self.set(progress=100, message="קובץ ההתקנה מוכן.")
+
+    def check(self, serial):
+        self.set(checks=None, message="בודקים חשבונות ובעלות על המכשיר…")
+        accounts, owners = preflight(serial)
+        self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
+                         "ok": not accounts and not owners},
+                 message="הבדיקה הושלמה." if not accounts and not owners else "יש לטפל בבעיות לפני ההתקנה.")
+
+    def install(self, serial):
+        apk = self.snapshot()["apk"]
+        if not apk or not Path(apk).is_file():
+            raise InstallerError("יש לבחור קובץ APK לפני ההתקנה.")
+        self.set(message="בודקים שוב את מוכנות המכשיר…", checks=None)
+        accounts, owners = preflight(serial)
+        self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
+                         "ok": not accounts and not owners})
+        if accounts or owners:
+            raise InstallerError("המכשיר אינו מוכן. חזרו לבדיקת המוכנות והסירו חשבונות או בעל מכשיר קיימים.")
+        self.set(message="מתקינים את האפליקציה…", progress=15)
+        output = adb(serial, "install", "-r", "-g", apk, timeout=300)
+        if not re.search(r"(?m)^Success\s*$", output):
+            raise InstallerError("התקנת ה-APK לא אושרה: " + output)
+        dump = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
+        admin, services = find_components(dump)
+        self.set(message="מגדירים בעלות על המכשיר…", progress=40)
+        output = adb(serial, "shell", "dpm", "set-device-owner", admin, timeout=60)
+        if "Success:" not in output:
+            raise InstallerError("הגדרת בעל המכשיר לא אושרה: " + output)
+        self.set(owner_set=True)
+        self.set(message="מפעילים שירותי נגישות…", progress=65)
+        current = adb(serial, "shell", "settings", "get", "secure", "enabled_accessibility_services")
+        existing = [] if current in ("", "null") else current.split(":")
+        merged = list(dict.fromkeys(existing + services))
+        adb(serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", ":".join(merged))
+        adb(serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1")
+        actual = adb(serial, "shell", "settings", "get", "secure", "enabled_accessibility_services").split(":")
+        enabled = adb(serial, "shell", "settings", "get", "secure", "accessibility_enabled")
+        if not all(service in actual for service in services) or enabled != "1":
+            raise InstallerError("לא ניתן לאמת ששירותי הנגישות הופעלו. בעל המכשיר כבר הוגדר; בדקו ידנית בטלפון.")
+        self.set(message="פותחים את מנעול בטלפון…", progress=90)
+        output = adb(serial, "shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1")
+        if "Events injected: 1" not in output:
+            raise InstallerError("מנעול הותקנה והוגדרה, אך לא ניתן היה לפתוח אותה: " + output)
+        self.set(progress=100, message="מנעול הותקנה, הוגדרה ונפתחה בהצלחה.", success=True)
+
+    def poll_devices(self):
+        while not self.stopping.is_set():
+            if not self.snapshot()["job"]:
+                try:
+                    devices = parse_devices(command(["devices", "-l"], timeout=10))
+                    for device in devices:
+                        if device["state"] == "device":
+                            try:
+                                device["android"] = adb(device["serial"], "shell", "getprop",
+                                                        "ro.build.version.release", timeout=5)
+                                if not device["model"]:
+                                    device["model"] = adb(device["serial"], "shell", "getprop",
+                                                          "ro.product.model", timeout=5)
+                            except InstallerError:
+                                device["android"] = ""
+                    self.set(devices=devices, device_error="")
+                except InstallerError as exc:
+                    self.set(devices=[], device_error=str(exc))
+            self.stopping.wait(1.5)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+    def __init__(self, state, token):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.state = state
+        self.token = token
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ManulInstaller"
+
+    def log_message(self, *_args):
+        pass
+
+    def valid_host(self):
+        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+    def authorized(self):
+        origin = self.headers.get("Origin")
+        expected = f"http://127.0.0.1:{self.server.server_port}"
+        return (self.valid_host() and (not origin or origin == expected)
+                and secrets.compare_digest(self.headers.get("X-Manul-Token", ""), self.server.token))
+
+    def reply(self, status, data, content_type="application/json; charset=utf-8"):
+        if isinstance(data, dict):
+            data = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if not self.valid_host():
+            return self.reply(403, {"error": "Forbidden"})
+        if path in ("/", "/app.js", "/style.css"):
+            name, mime = {"/": ("index.html", "text/html; charset=utf-8"),
+                          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                          "/style.css": ("style.css", "text/css; charset=utf-8")}[path]
+            return self.reply(200, (ROOT / "web" / name).read_bytes(), mime)
+        if path == "/api/status" and self.authorized():
+            state = self.server.state
+            with state.lock:
+                state.seen = True
+                state.last_heartbeat = time.monotonic()
+                state.close_requested = None
+            return self.reply(200, state.snapshot())
+        self.reply(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if not self.authorized():
+            return self.reply(403, {"error": "Forbidden"})
+        state = self.server.state
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+            if length < 0:
+                raise InstallerError("בקשה לא תקינה.")
+            if self.path == "/api/upload":
+                if not 0 < length <= MAX_APK:
+                    raise InstallerError("גודל קובץ ה-APK אינו תקין.")
+                label = unquote(self.headers.get("X-File-Name", ""))
+                if not label.lower().endswith(".apk") or "/" in label or "\\" in label:
+                    raise InstallerError("יש לבחור קובץ בעל סיומת apk.")
+                with state.lock:
+                    if state.data["job"]:
+                        raise InstallerError("פעולה אחרת כבר מתבצעת.")
+                    state.data.update(job="upload", apk="", apk_label="", checks=None, error="")
+                try:
+                    path = state.directory / "local.apk"
+                    remaining = length
+                    with path.open("wb") as target:
+                        while remaining:
+                            chunk = self.rfile.read(min(256 * 1024, remaining))
+                            if not chunk:
+                                raise InstallerError("העלאת הקובץ הופסקה.")
+                            target.write(chunk)
+                            remaining -= len(chunk)
+                    state.select_file(path, label)
+                finally:
+                    state.set(job="")
+            else:
+                if length > 4096:
+                    raise InstallerError("בקשה גדולה מדי.")
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if self.path == "/api/close":
+                    with state.lock:
+                        state.close_requested = time.monotonic()
+                elif self.path == "/api/download":
+                    state.start_job("download", state.download)
+                elif self.path in ("/api/check", "/api/install"):
+                    serial = body.get("serial")
+                    if not isinstance(serial, str) or not any(
+                        d["serial"] == serial and d["state"] == "device" for d in state.snapshot()["devices"]
+                    ):
+                        raise InstallerError("יש לבחור מכשיר מחובר ומאושר.")
+                    state.start_job("check" if self.path.endswith("check") else "install",
+                                    state.check if self.path.endswith("check") else state.install, serial)
+                else:
+                    return self.reply(404, {"error": "Not found"})
+            self.reply(200, {"ok": True})
+        except (InstallerError, ValueError, json.JSONDecodeError, OSError) as exc:
+            self.reply(400, {"error": str(exc)})
+
+
+def open_browser(url):
+    if os.name == "nt":
+        candidates = []
+        for base in (os.environ.get("PROGRAMFILES(X86)"), os.environ.get("PROGRAMFILES"),
+                     os.environ.get("LOCALAPPDATA")):
+            if base:
+                candidates.extend([Path(base) / "Microsoft/Edge/Application/msedge.exe",
+                                   Path(base) / "Google/Chrome/Application/chrome.exe"])
+        for browser in candidates:
+            if browser.is_file():
+                try:
+                    subprocess.Popen([str(browser), f"--app={url}"], creationflags=NO_WINDOW)
+                    return
+                except OSError:
+                    continue
+    if not webbrowser.open(url):
+        raise InstallerError("לא ניתן לפתוח דפדפן. יש להתקין Edge או Chrome ולהפעיל שוב.")
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="manul-installer-") as directory:
+        state = State(directory)
+        server = Server(state, secrets.token_urlsafe(32))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}/"
+        try:
+            if "--smoke-test" in sys.argv:
+                with urllib.request.urlopen(url, timeout=5) as response:
+                    if response.status != 200 or b"app.js" not in response.read():
+                        raise InstallerError("בדיקת השרת נכשלה.")
+                command(["version"], timeout=10)
+                return
+            threading.Thread(target=state.poll_devices, daemon=True).start()
+            open_browser(url + "#" + server.token)
+            started = time.monotonic()
+            while True:
+                time.sleep(2)
+                with state.lock:
+                    now = time.monotonic()
+                    expired = (not state.data["job"] and (
+                        (state.close_requested is not None and now - state.close_requested > 7)
+                        or (state.seen and now - state.last_heartbeat > 120)
+                        or (not state.seen and now - started > 180)))
+                if expired:
+                    break
+        finally:
+            state.stopping.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        if os.name == "nt" and "--smoke-test" not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, str(exc), "מתקין מנעול", 0x10)
+        else:
+            print(str(exc), file=sys.stderr)
+        sys.exit(1)

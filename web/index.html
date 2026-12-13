@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>מתקין מנעול</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-icon">מ</div><div><strong>מנעול</strong><small>אשף התקנה למחשב</small></div></div>
+    <div class="side-label">שלבי ההתקנה</div>
+    <nav id="steps" aria-label="שלבי ההתקנה"></nav>
+    <div class="side-note">ההתקנה מתבצעת מקומית במחשב שלכם. אין לנתק את הטלפון במהלך ההתקנה.</div>
+  </aside>
+  <main>
+    <header><span>מתקין מנעול</span><span class="secure"><span class="dot"></span> חיבור מקומי מאובטח</span></header>
+    <div class="content">
+      <div class="eyebrow" id="step-label"></div>
+      <section class="page" data-page="0">
+        <div class="hero-icon">✦</div>
+        <h1>מתחילים עם מנעול</h1>
+        <p class="lead">כמה צעדים פשוטים, ומנעול תהיה מוכנה לשימוש במכשיר Android שלכם.</p>
+        <div class="card">
+          <h2>לפני שמתחילים</h2>
+          <div class="instruction"><span>1</span><div><strong>מפעילים אפשרויות מפתחים</strong><p>בטלפון, היכנסו להגדרות ← אודות הטלפון ← פרטי תוכנה, ולחצו 7 פעמים על „מספר גרסה”. הנתיב עשוי להשתנות בין מכשירים.</p></div></div>
+          <div class="instruction"><span>2</span><div><strong>מאפשרים ניפוי באגים ב-USB</strong><p>חזרו להגדרות, פתחו „אפשרויות מפתחים” והפעילו „ניפוי באגים ב-USB”. חברו את הטלפון למחשב בכבל נתונים ואשרו את הבקשה שתופיע בטלפון.</p></div></div>
+          <div class="instruction"><span>3</span><div><strong>מסירים חשבונות באופן זמני</strong><p>הסירו מהטלפון חשבונות Google, Samsung וחשבונות אחרים לפני ההגדרה. ודאו שאתם יודעים את פרטי ההתחברות לפני ההסרה. אין צורך למסור אותם למתקין.</p></div></div>
+        </div>
+      </section>
+      <section class="page" data-page="1" hidden>
+        <h1>קובץ התקנה</h1>
+        <p class="lead">הורידו את הגרסה העדכנית של מנעול, או בחרו קובץ APK שכבר נמצא במחשב.</p>
+        <div class="card choice">
+          <div><h2>הורדה אוטומטית</h2><p>קובץ ההתקנה הרשמי יורד מ-GitHub Releases.</p></div>
+          <button id="download" class="secondary">הורדת הגרסה העדכנית</button>
+        </div>
+        <div class="separator">או</div>
+        <div class="card choice">
+          <div><h2>בחירת קובץ מהמחשב</h2><p>בחרו קובץ APK של מנעול ממקור שאתם סומכים עליו.</p></div>
+          <label class="secondary file-button" for="file">בחירת קובץ APK</label><input id="file" type="file" accept=".apk,application/vnd.android.package-archive" hidden>
+        </div>
+        <div id="apk-status" class="notice" hidden></div>
+      </section>
+      <section class="page" data-page="2" hidden>
+        <h1>זיהוי מכשיר</h1>
+        <p class="lead">חברו את הטלפון בכבל USB והשאירו את המסך פתוח. הרשימה מתעדכנת באופן אוטומטי.</p>
+        <div id="devices" class="card"></div>
+        <div class="notice info">לא רואים את המכשיר? ודאו שהכבל תומך בהעברת נתונים, שניפוי USB פעיל ושמנהלי ההתקן של יצרן המכשיר מותקנים ב-Windows. אם מופיעה בקשת RSA בטלפון, סמנו „אפשר תמיד” ואשרו.</div>
+      </section>
+      <section class="page" data-page="3" hidden>
+        <h1>בדיקת מוכנות</h1>
+        <p class="lead">נוודא שהחיבור מאושר, שלא נשארו חשבונות ושאין בעל מכשיר קיים.</p>
+        <div class="card"><h2>מוכנים לבדיקה?</h2><p>הבדיקה אינה משנה דבר במכשיר. חשבונות פעילים יוצגו כאן כדי שתוכלו להסיר אותם בעצמכם.</p><button id="check" class="secondary">בדיקת מוכנות עכשיו</button></div>
+        <div id="checks"></div>
+      </section>
+      <section class="page" data-page="4" hidden>
+        <h1>התקנה והפעלה</h1>
+        <p class="lead">כמעט סיימנו. השאירו את הטלפון מחובר ופתוח עד להשלמת התהליך.</p>
+        <div class="card">
+          <h2>מה יקרה עכשיו?</h2>
+          <p>המתקין יבדוק שוב את המוכנות, יתקין את מנעול, יגדיר אותה כבעלת המכשיר, יפעיל את שירותי הנגישות שלה ויפתח אותה בטלפון.</p>
+          <div class="notice warning">הגדרת בעל מכשיר היא שינוי משמעותי ועשויה לדרוש איפוס מכשיר להסרה. ודאו שהמכשיר מיועד לכך לפני שתמשיכו.</div>
+          <button id="install" class="primary">התקנה והפעלה</button>
+        </div>
+        <div id="result"></div>
+      </section>
+      <div id="job" class="notice info" hidden><div id="job-message"></div><progress id="progress" max="100" value="0"></progress></div>
+      <div id="error" class="notice error" role="alert" hidden></div>
+      <footer><button id="back" class="text-button">→ חזרה</button><button id="next" class="primary">המשך ←</button></footer>
+    </div>
+  </main>
+</div>
+</body>
+</html>
