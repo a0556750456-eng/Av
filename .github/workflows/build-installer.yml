@@ -56,6 +56,6 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          $tag = "v1.0.0-build.$RUN_NUMBER.$RUN_ATTEMPT"
+          $tag = "v1.0.0-build.$($env:RUN_NUMBER).$($env:RUN_ATTEMPT)"
           gh release create $tag dist/Manul-Installer.exe --target $env:TARGET_SHA --title "Manul Installer $tag" --notes "Windows portable installer, built from commit $env:TARGET_SHA."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
