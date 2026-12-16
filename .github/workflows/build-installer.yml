@@ -2,11 +2,11 @@ name: Build Windows installer
 
 on:
   push:
-    branches: [main]
+    branches: [main, safe-usb-installer]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -47,15 +47,10 @@ jobs:
             throw 'Installer smoke test timed out'
           }
           if ($process.ExitCode -ne 0) { throw "Installer smoke test failed: $($process.ExitCode)" }
-      - name: Publish release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TARGET_SHA: ${{ github.sha }}
-          RUN_NUMBER: ${{ github.run_number }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          $tag = "v1.0.0-build.$($env:RUN_NUMBER).$($env:RUN_ATTEMPT)"
-          gh release create $tag dist/Manul-Installer.exe --target $env:TARGET_SHA --title "Manul Installer $tag" --notes "Windows portable installer, built from commit $env:TARGET_SHA."
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Manul-Installer-test-${{ github.run_number }}
+          path: dist/Manul-Installer.exe
+          if-no-files-found: error
+          retention-days: 14
