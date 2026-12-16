@@ -92,7 +92,7 @@ def parse_accounts(output):
 def parse_owners(output):
     match = re.search(r"(?m)^\s*(\d+)\s+owners?:\s*$", output)
     if not match:
-        raise InstallerError("Android לא תמך בבדיקת בעלי המכשיר או החזיר תשובה לא מוכרת: " + output)
+        raise InstallerError("Android החזיר תשובה לא מוכרת לבדיקת בעלי המכשיר: " + output)
     count = int(match.group(1))
     lines = re.findall(r"(?m)^\s*User\s+\d+:\s+admin=.*$", output)
     if len(lines) != count:
@@ -100,12 +100,39 @@ def parse_owners(output):
     return [line.strip() for line in lines if re.search(r"(?:^|,)DeviceOwner(?:,|$)", line)]
 
 
+def parse_policy_owners(output):
+    """Read the device-owner state from dumpsys device_policy output."""
+    lines = output.splitlines()
+    for index, line in enumerate(lines):
+        if re.search(r"(?i)device owner(?:\s*\(user\s+\d+\))?\s*:", line):
+            value = line.split(":", 1)[1].strip()
+            if re.fullmatch(r"(?i)(?:null|none|<none>|no device owner)", value):
+                return []
+            if re.search(r"(?i)(?:ComponentInfo\{|admin=|[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)", value):
+                return [line.strip()]
+            # Some Android releases print the owner component on the next line.
+            for candidate in lines[index + 1:index + 4]:
+                if re.search(r"(?i)(?:ComponentInfo\{|admin=)", candidate):
+                    return [candidate.strip()]
+            raise InstallerError("פורמט בעל המכשיר ב-dumpsys device_policy אינו מוכר; לא בוצע שינוי במכשיר.")
+    raise InstallerError("לא ניתן למצוא בפלט Android את שורת Device Owner; לא ניתן לאמת בעלות בבטחה.")
+
+
 def preflight(serial):
     devices = parse_devices(command(["devices", "-l"]))
     if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
         raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר. חברו אותו ואשרו את הבקשה בטלפון.")
     accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
-    owners = parse_owners(adb(serial, "shell", "dpm", "list-owners"))
+    try:
+        owners = parse_owners(adb(serial, "shell", "dpm", "list-owners"))
+    except InstallerError as exc:
+        # list-owners is absent on several Android releases. Fall back only for
+        # that specific unsupported-command response, not for transport/errors.
+        detail = str(exc).lower()
+        if "unknown command" not in detail or "list-owners" not in detail:
+            raise
+        policy_dump = adb(serial, "shell", "dumpsys", "device_policy", timeout=60)
+        owners = parse_policy_owners(policy_dump)
     return accounts, owners
 
 
@@ -237,12 +264,14 @@ class State:
         self.set(message="בודקים את מצב המכשיר…", checks=None)
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
-                         "ok": not owners})
+                         "ok": not owners and not accounts})
+        if accounts:
+            raise InstallerError("נמצאו חשבונות במכשיר. כדי למנוע בעיות בהגדרת הניהול, יש להסיר אותם ידנית ולבדוק שוב.")
         if owners:
             raise InstallerError("נמצא בעל מכשיר קיים. המתקין לא ינסה להסיר או לעקוף אותו. יש להשתמש בתהליך הניהול הרשמי של הארגון או לאפס את המכשיר בדרך המותרת.")
         self.set(message="מתקינים את מנעול…", progress=30)
         output = adb(serial, "install", "-r", apk, timeout=300)
-        if not re.search(r"(?m)^Success\\s*$", output):
+        if not re.search(r"(?m)^Success\s*$", output):
             if "INSTALL_FAILED_VERSION_DOWNGRADE" in output:
                 raise InstallerError("במכשיר מותקנת גרסה חדשה יותר. כדי למנוע אובדן נתונים או החלשת האפליקציה, ההתקנה נעצרה. יש להשתמש ב-APK בגרסה שווה או חדשה יותר.")
             raise InstallerError("התקנת ה-APK לא אושרה: " + output)

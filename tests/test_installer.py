@@ -43,6 +43,15 @@ class ParsingTests(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(installer.InstallerError):
                 installer.parse_owners(output)
 
+    def test_policy_dump_owner_detection(self):
+        self.assertEqual(installer.parse_policy_owners(
+            "Device Owner: null\nProfile Owner (User 10): admin=ComponentInfo{work/.Admin}\n"), [])
+        self.assertEqual(installer.parse_policy_owners(
+            "Device Owner: admin=ComponentInfo{com.example/.Admin}\n"), [
+                "Device Owner: admin=ComponentInfo{com.example/.Admin}"])
+        with self.assertRaises(installer.InstallerError):
+            installer.parse_policy_owners("Device Policy Manager state\n")
+
     def test_both_manifest_generations_and_unknown(self):
         for admin, services in zip(installer.ADMIN, installer.SERVICES):
             dump = "\n".join([admin, *services])
@@ -57,6 +66,21 @@ class ProvisionTests(unittest.TestCase):
             with self.assertRaises(installer.InstallerError):
                 installer.preflight("abc")
 
+    def test_preflight_falls_back_when_list_owners_is_unsupported(self):
+        def fake_adb(serial, *args, **kwargs):
+            if args[:3] == ("shell", "dumpsys", "account"):
+                return "Accounts: 0"
+            if args[:3] == ("shell", "dpm", "list-owners"):
+                raise installer.InstallerError("usage: dpm\nError: unknown command 'list-owners'")
+            if args[:3] == ("shell", "dumpsys", "device_policy"):
+                return "Device Owner: null\n"
+            raise AssertionError(args)
+
+        with mock.patch.object(installer, "command",
+                               return_value="List of devices attached\nabc device\n"), \
+             mock.patch.object(installer, "adb", side_effect=fake_adb):
+            self.assertEqual(installer.preflight("abc"), ([], []))
+
     def test_preflight_blocks_existing_accounts_before_install(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
@@ -70,37 +94,27 @@ class ProvisionTests(unittest.TestCase):
                 adb.assert_not_called()
                 self.assertFalse(state.snapshot()["checks"]["ok"])
 
-    def test_install_preserves_existing_accessibility_services(self):
+    def test_install_does_not_modify_accessibility_services(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
             path = Path(directory) / "app.apk"
             path.write_bytes(b"apk")
             state.select_file(path, "app.apk")
-            services = installer.SERVICES[1]
-            merged = ":".join(["other/.Service", *services])
 
             def fake_adb(serial, *args, **kwargs):
                 if args[:2] == ("install", "-r"):
                     return "Success"
-                if args[:3] == ("shell", "dumpsys", "package"):
-                    return "\n".join([installer.ADMIN[1], *services])
-                if args[:3] == ("shell", "dpm", "set-device-owner"):
-                    return "Success: Device owner set"
-                if args[:5] == ("shell", "settings", "get", "secure", "enabled_accessibility_services"):
-                    fake_adb.gets += 1
-                    return "other/.Service" if fake_adb.gets == 1 else merged
-                if args[:5] == ("shell", "settings", "get", "secure", "accessibility_enabled"):
-                    return "1"
                 if args[:2] == ("shell", "monkey"):
                     return "Events injected: 1"
-                return ""
-            fake_adb.gets = 0
+                raise AssertionError("Unexpected device-changing ADB command: " + repr(args))
+
             with mock.patch.object(installer, "preflight", return_value=([], [])), \
                  mock.patch.object(installer, "adb", side_effect=fake_adb) as adb:
                 state.install("abc")
                 self.assertTrue(state.snapshot()["success"])
-                adb.assert_any_call("abc", "shell", "settings", "put", "secure",
-                                    "enabled_accessibility_services", merged)
+                adb.assert_any_call("abc", "shell", "monkey", "-p", installer.PACKAGE, "-c",
+                                    "android.intent.category.LAUNCHER", "1")
+                self.assertEqual(adb.call_count, 2)
 
     def test_accessibility_verification_failure_is_not_success(self):
         with tempfile.TemporaryDirectory() as directory:

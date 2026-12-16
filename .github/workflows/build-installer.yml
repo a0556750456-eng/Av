@@ -2,7 +2,7 @@ name: Build Windows installer
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix-device-owner-detection]
   workflow_dispatch:
 
 permissions:
@@ -48,6 +48,7 @@ jobs:
           }
           if ($process.ExitCode -ne 0) { throw "Installer smoke test failed: $($process.ExitCode)" }
       - name: Publish release
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
