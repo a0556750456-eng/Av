@@ -264,12 +264,14 @@ class State:
         self.set(message="בודקים את מצב המכשיר…", checks=None)
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
-                         "ok": not owners})
+                         "ok": not owners and not accounts})
+        if accounts:
+            raise InstallerError("נמצאו חשבונות במכשיר. כדי למנוע בעיות בהגדרת הניהול, יש להסיר אותם ידנית ולבדוק שוב.")
         if owners:
             raise InstallerError("נמצא בעל מכשיר קיים. המתקין לא ינסה להסיר או לעקוף אותו. יש להשתמש בתהליך הניהול הרשמי של הארגון או לאפס את המכשיר בדרך המותרת.")
         self.set(message="מתקינים את מנעול…", progress=30)
         output = adb(serial, "install", "-r", apk, timeout=300)
-        if not re.search(r"(?m)^Success\\s*$", output):
+        if not re.search(r"(?m)^Success\s*$", output):
             if "INSTALL_FAILED_VERSION_DOWNGRADE" in output:
                 raise InstallerError("במכשיר מותקנת גרסה חדשה יותר. כדי למנוע אובדן נתונים או החלשת האפליקציה, ההתקנה נעצרה. יש להשתמש ב-APK בגרסה שווה או חדשה יותר.")
             raise InstallerError("התקנת ה-APK לא אושרה: " + output)
