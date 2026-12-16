@@ -92,7 +92,7 @@ function render() {
     for (const owner of c.owners) box.append(node("div", `בעל מכשיר קיים: ${owner}`, "account"));
     checks.append(box);
   }
-  $("result").replaceChildren(...(state.success ? [node("div", "ההתקנה הושלמה בהצלחה! מנעול הותקנה, הוגדרה ונפתחה בטלפון.", "notice")] : []));
+  $("result").replaceChildren(...(state.success ? [node("div", "מנעול הותקנה ונפתחה בטלפון. הרשאות נוספות והגדרות ניהול יש להגדיר ידנית לפי הוראות האפליקציה.", "notice")] : []));
 }
 
 async function run(path, body = {}) {
