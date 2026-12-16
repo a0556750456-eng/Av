@@ -45,12 +45,12 @@ class ParsingTests(unittest.TestCase):
 
     def test_policy_dump_owner_detection(self):
         self.assertEqual(installer.parse_policy_owners(
-            "Device Owner: null\\nProfile Owner (User 10): admin=ComponentInfo{work/.Admin}\\n"), [])
+            "Device Owner: null\nProfile Owner (User 10): admin=ComponentInfo{work/.Admin}\n"), [])
         self.assertEqual(installer.parse_policy_owners(
-            "Device Owner: admin=ComponentInfo{com.example/.Admin}\\n"), [
+            "Device Owner: admin=ComponentInfo{com.example/.Admin}\n"), [
                 "Device Owner: admin=ComponentInfo{com.example/.Admin}"])
         with self.assertRaises(installer.InstallerError):
-            installer.parse_policy_owners("Device Policy Manager state\\n")
+            installer.parse_policy_owners("Device Policy Manager state\n")
 
     def test_both_manifest_generations_and_unknown(self):
         for admin, services in zip(installer.ADMIN, installer.SERVICES):
@@ -71,13 +71,13 @@ class ProvisionTests(unittest.TestCase):
             if args[:3] == ("shell", "dumpsys", "account"):
                 return "Accounts: 0"
             if args[:3] == ("shell", "dpm", "list-owners"):
-                raise installer.InstallerError("usage: dpm\\nError: unknown command 'list-owners'")
+                raise installer.InstallerError("usage: dpm\nError: unknown command 'list-owners'")
             if args[:3] == ("shell", "dumpsys", "device_policy"):
-                return "Device Owner: null\\n"
+                return "Device Owner: null\n"
             raise AssertionError(args)
 
         with mock.patch.object(installer, "command",
-                               return_value="List of devices attached\\nabc device\\n"), \\
+                               return_value="List of devices attached\nabc device\n"), \
              mock.patch.object(installer, "adb", side_effect=fake_adb):
             self.assertEqual(installer.preflight("abc"), ([], []))
 
