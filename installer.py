@@ -224,48 +224,34 @@ class State:
         self.set(progress=100, message="קובץ ההתקנה מוכן.")
 
     def check(self, serial):
-        self.set(checks=None, message="בודקים חשבונות ובעלות על המכשיר…")
+        self.set(checks=None, message="בודקים חיבור ובעלות קיימת על המכשיר…")
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
-                         "ok": not accounts and not owners},
-                 message="הבדיקה הושלמה." if not accounts and not owners else "יש לטפל בבעיות לפני ההתקנה.")
+                         "ok": not owners},
+                 message="הבדיקה הושלמה." if not accounts and not owners else "הבדיקה הושלמה." if not owners else "נמצא בעל מכשיר קיים.")
 
     def install(self, serial):
         apk = self.snapshot()["apk"]
         if not apk or not Path(apk).is_file():
             raise InstallerError("יש לבחור קובץ APK לפני ההתקנה.")
-        self.set(message="בודקים שוב את מוכנות המכשיר…", checks=None)
+        self.set(message="בודקים את מצב המכשיר…", checks=None)
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
-                         "ok": not accounts and not owners})
-        if accounts or owners:
-            raise InstallerError("המכשיר אינו מוכן. חזרו לבדיקת המוכנות והסירו חשבונות או בעל מכשיר קיימים.")
-        self.set(message="מתקינים את האפליקציה…", progress=15)
-        output = adb(serial, "install", "-r", "-g", apk, timeout=300)
-        if not re.search(r"(?m)^Success\s*$", output):
+                         "ok": not owners})
+        if owners:
+            raise InstallerError("נמצא בעל מכשיר קיים. המתקין לא ינסה להסיר או לעקוף אותו. יש להשתמש בתהליך הניהול הרשמי של הארגון או לאפס את המכשיר בדרך המותרת.")
+        self.set(message="מתקינים את מנעול…", progress=30)
+        output = adb(serial, "install", "-r", apk, timeout=300)
+        if not re.search(r"(?m)^Success\\s*$", output):
+            if "INSTALL_FAILED_VERSION_DOWNGRADE" in output:
+                raise InstallerError("במכשיר מותקנת גרסה חדשה יותר. כדי למנוע אובדן נתונים או החלשת האפליקציה, ההתקנה נעצרה. יש להשתמש ב-APK בגרסה שווה או חדשה יותר.")
             raise InstallerError("התקנת ה-APK לא אושרה: " + output)
-        dump = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
-        admin, services = find_components(dump)
-        self.set(message="מגדירים בעלות על המכשיר…", progress=40)
-        output = adb(serial, "shell", "dpm", "set-device-owner", admin, timeout=60)
-        if "Success:" not in output:
-            raise InstallerError("הגדרת בעל המכשיר לא אושרה: " + output)
-        self.set(owner_set=True)
-        self.set(message="מפעילים שירותי נגישות…", progress=65)
-        current = adb(serial, "shell", "settings", "get", "secure", "enabled_accessibility_services")
-        existing = [] if current in ("", "null") else current.split(":")
-        merged = list(dict.fromkeys(existing + services))
-        adb(serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", ":".join(merged))
-        adb(serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1")
-        actual = adb(serial, "shell", "settings", "get", "secure", "enabled_accessibility_services").split(":")
-        enabled = adb(serial, "shell", "settings", "get", "secure", "accessibility_enabled")
-        if not all(service in actual for service in services) or enabled != "1":
-            raise InstallerError("לא ניתן לאמת ששירותי הנגישות הופעלו. בעל המכשיר כבר הוגדר; בדקו ידנית בטלפון.")
-        self.set(message="פותחים את מנעול בטלפון…", progress=90)
-        output = adb(serial, "shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1")
+        self.set(message="פותחים את מנעול בטלפון…", progress=75)
+        output = adb(serial, "shell", "monkey", "-p", PACKAGE, "-c",
+                     "android.intent.category.LAUNCHER", "1")
         if "Events injected: 1" not in output:
-            raise InstallerError("מנעול הותקנה והוגדרה, אך לא ניתן היה לפתוח אותה: " + output)
-        self.set(progress=100, message="מנעול הותקנה, הוגדרה ונפתחה בהצלחה.", success=True)
+            raise InstallerError("מנעול הותקנה, אך לא ניתן היה לפתוח אותה: " + output)
+        self.set(progress=100, message="מנעול הותקנה ונפתחה. הרשאות נוספות יש להגדיר ידנית בטלפון.", success=True)
 
     def poll_devices(self):
         while not self.stopping.is_set():
