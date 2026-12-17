@@ -81,6 +81,17 @@ class ProvisionTests(unittest.TestCase):
              mock.patch.object(installer, "adb", side_effect=fake_adb):
             self.assertEqual(installer.preflight("abc"), ([], []))
 
+    def test_readiness_check_allows_unverified_owner_but_keeps_install_gate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = installer.State(directory)
+            with mock.patch.object(installer, "preflight_check",
+                                   return_value=([], [], False, "unrecognized Android owner format")):
+                state.check("abc")
+            checks = state.snapshot()["checks"]
+            self.assertTrue(checks["ok"])
+            self.assertFalse(checks["owner_verified"])
+            self.assertEqual(checks["owner_error"], "unrecognized Android owner format")
+
     def test_preflight_blocks_existing_accounts_before_install(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
