@@ -135,6 +135,29 @@ def preflight(serial):
         owners = parse_policy_owners(policy_dump)
     return accounts, owners
 
+def preflight_check(serial):
+    """Run non-destructive readiness checks; owner parsing is informational here."""
+    devices = parse_devices(command(["devices", "-l"]))
+    if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
+        raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר. חברו אותו ואשרו את הבקשה בטלפון.")
+    accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
+    try:
+        owners_output = adb(serial, "shell", "dpm", "list-owners")
+        try:
+            owners = parse_owners(owners_output)
+        except InstallerError as exc:
+            return accounts, [], False, str(exc)
+    except InstallerError as exc:
+        detail = str(exc).lower()
+        if "unknown command" not in detail or "list-owners" not in detail:
+            raise
+        policy_dump = adb(serial, "shell", "dumpsys", "device_policy", timeout=60)
+        try:
+            owners = parse_policy_owners(policy_dump)
+        except InstallerError as parse_exc:
+            return accounts, [], False, str(parse_exc)
+    return accounts, owners, True, ""
+
 
 def find_components(dump):
     def present(component):
@@ -251,11 +274,12 @@ class State:
         self.set(progress=100, message="קובץ ההתקנה מוכן.")
 
     def check(self, serial):
-        self.set(checks=None, message="בודקים חיבור ובעלות קיימת על המכשיר…")
-        accounts, owners = preflight(serial)
+        self.set(checks=None, message="בודקים חיבור וחשבונות; אימות הבעלות הוא מידע בלבד בשלב זה…")
+        accounts, owners, owner_verified, owner_error = preflight_check(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
-                         "ok": not owners},
-                 message="הבדיקה הושלמה." if not accounts and not owners else "הבדיקה הושלמה." if not owners else "נמצא בעל מכשיר קיים.")
+                         "owner_verified": owner_verified, "owner_error": owner_error,
+                         "ok": not accounts},
+                 message="בדיקת החיבור והחשבונות הושלמה.")
 
     def install(self, serial):
         apk = self.snapshot()["apk"]
