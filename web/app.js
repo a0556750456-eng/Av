@@ -54,7 +54,7 @@ function render() {
   $("file").disabled = busy;
   document.querySelector(".file-button").classList.toggle("disabled", busy);
   $("check").disabled = busy || !readyDevice();
-  $("install").disabled = busy || !readyDevice() || !state.apk || !checked || state.success;
+  $("install").disabled = busy || !readyDevice() || !state.apk || !checked || !state.checks?.owner_verified || state.success;
   $("apk-status").hidden = !state.apk_label;
   $("apk-status").textContent = state.apk_label ? `קובץ מוכן: ${state.apk_label}` : "";
   $("job").hidden = !busy;
@@ -86,10 +86,15 @@ function render() {
   checks.replaceChildren();
   if (state.checks && state.checks.serial === selected) {
     const c = state.checks;
-    const box = node("div", undefined, c.ok ? "notice" : "notice warning");
-    box.append(node("strong", c.ok ? "המכשיר מוכן להתקנה" : "יש להסיר את הגורמים הבאים ולבדוק שוב"));
+    const box = node("div", undefined, c.ok && c.owner_verified ? "notice" : "notice warning");
+    box.append(node("strong", !c.ok ? "נמצאו חשבונות שיש לבדוק" :
+      c.owner_verified ? "בדיקת החיבור והחשבונות הושלמה" :
+      "החיבור תקין; אימות Device Owner לא הושלם"));
     for (const account of c.accounts) box.append(node("div", `${account.name} — ${account.type}`, "account"));
     for (const owner of c.owners) box.append(node("div", `בעל מכשיר קיים: ${owner}`, "account"));
+    if (!c.owner_verified) box.append(node("div",
+      "אפשר להמשיך לשלב הבא במצב בדיקה. פעולת ההתקנה נשארת חסומה עד לאימות בעלות.",
+      "account"));
     checks.append(box);
   }
   $("result").replaceChildren(...(state.success ? [node("div", "ההתקנה הושלמה בהצלחה! מנעול הותקנה, הוגדרה ונפתחה בטלפון.", "notice")] : []));
