@@ -200,7 +200,7 @@ class State:
         self.directory = Path(directory)
         self.data = {"devices": [], "device_error": "", "apk": "", "apk_label": "",
                      "job": "", "progress": 0, "message": "", "error": "",
-                     "checks": None, "success": False, "owner_set": False}
+                     "checks": None, "success": False, "owner_set": False, "diagnostic": ""}
         self.last_heartbeat = time.monotonic()
         self.close_requested = None
         self.seen = False
@@ -280,6 +280,35 @@ class State:
                          "owner_verified": owner_verified, "owner_error": owner_error,
                          "ok": not accounts},
                  message="בדיקת החיבור והחשבונות הושלמה.")
+
+    def diagnose(self, serial):
+        """Collect read-only Android device-policy diagnostics; never changes device state."""
+        devices = parse_devices(command(["devices", "-l"]))
+        if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
+            raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר.")
+        sections = []
+        try:
+            owners = adb(serial, "shell", "dpm", "list-owners", timeout=60)
+            sections.append("=== dpm list-owners ===\\n" + owners)
+        except InstallerError as exc:
+            sections.append("=== dpm list-owners: הפקודה נכשלה ===\\n" + str(exc))
+        try:
+            policy = adb(serial, "shell", "dumpsys", "device_policy", timeout=90)
+            sections.append("=== dumpsys device_policy ===\\n" + policy[:16000])
+            if len(policy) > 16000:
+                sections.append("[הפלט קוצר ל-16,000 תווים]")
+        except InstallerError as exc:
+            sections.append("=== dumpsys device_policy: הפקודה נכשלה ===\\n" + str(exc))
+        try:
+            package = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
+            relevant = [line for line in package.splitlines()
+                        if re.search(r"(?i)(enabled=|installed=|User \d+:|manuldeviceadmin|deviceadmin|receiver)", line)]
+            sections.append("=== פרטי חבילת מנעול (שורות רלוונטיות) ===\\n" +
+                            ("\\n".join(relevant[:100]) if relevant else "לא נמצאו שורות רלוונטיות."))
+        except InstallerError as exc:
+            sections.append("=== פרטי חבילת מנעול ===\\n" + str(exc))
+        self.set(diagnostic="\\n\\n".join(sections))
+        self.set(message="האבחון הסתיים. לא בוצעו שינויים בטלפון.")
 
     def install(self, serial):
         apk = self.snapshot()["apk"]
@@ -422,14 +451,15 @@ class Handler(BaseHTTPRequestHandler):
                         state.close_requested = time.monotonic()
                 elif self.path == "/api/download":
                     state.start_job("download", state.download)
-                elif self.path in ("/api/check", "/api/install"):
+                elif self.path in ("/api/check", "/api/install", "/api/diagnose"):
                     serial = body.get("serial")
                     if not isinstance(serial, str) or not any(
                         d["serial"] == serial and d["state"] == "device" for d in state.snapshot()["devices"]
                     ):
                         raise InstallerError("יש לבחור מכשיר מחובר ומאושר.")
-                    state.start_job("check" if self.path.endswith("check") else "install",
-                                    state.check if self.path.endswith("check") else state.install, serial)
+                    job = "check" if self.path == "/api/check" else "diagnose" if self.path == "/api/diagnose" else "install"
+                    action = state.check if job == "check" else state.diagnose if job == "diagnose" else state.install
+                    state.start_job(job, action, serial)
                 else:
                     return self.reply(404, {"error": "Not found"})
             self.reply(200, {"ok": True})
