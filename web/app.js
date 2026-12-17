@@ -54,6 +54,9 @@ function render() {
   $("file").disabled = busy;
   document.querySelector(".file-button").classList.toggle("disabled", busy);
   $("check").disabled = busy || !readyDevice();
+  $("diagnose").disabled = busy || !readyDevice();
+  $("diagnostic").hidden = !state.diagnostic;
+  $("diagnostic-output").textContent = state.diagnostic || "";
   $("install").disabled = busy || !readyDevice() || !state.apk || !checked || !state.checks?.owner_verified || Boolean(state.checks?.owners?.length) || state.success;
   $("apk-status").hidden = !state.apk_label;
   $("apk-status").textContent = state.apk_label ? `קובץ מוכן: ${state.apk_label}` : "";
@@ -115,6 +118,7 @@ $("back").addEventListener("click", () => { step--; clientError = ""; render(); 
 $("next").addEventListener("click", () => { step++; clientError = ""; render(); });
 $("download").addEventListener("click", () => run("/api/download"));
 $("check").addEventListener("click", () => run("/api/check", {serial: selected}));
+$("diagnose").addEventListener("click", () => run("/api/diagnose", {serial: selected}));
 $("install").addEventListener("click", () => run("/api/install", {serial: selected}));
 $("file").addEventListener("change", () => {
   const file = $("file").files[0];
