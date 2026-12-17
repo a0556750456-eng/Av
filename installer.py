@@ -289,25 +289,25 @@ class State:
         sections = []
         try:
             owners = adb(serial, "shell", "dpm", "list-owners", timeout=60)
-            sections.append("=== dpm list-owners ===\\n" + owners)
+            sections.append("=== dpm list-owners ===\n" + owners)
         except InstallerError as exc:
-            sections.append("=== dpm list-owners: הפקודה נכשלה ===\\n" + str(exc))
+            sections.append("=== dpm list-owners: הפקודה נכשלה ===\n" + str(exc))
         try:
             policy = adb(serial, "shell", "dumpsys", "device_policy", timeout=90)
-            sections.append("=== dumpsys device_policy ===\\n" + policy[:16000])
+            sections.append("=== dumpsys device_policy ===\n" + policy[:16000])
             if len(policy) > 16000:
                 sections.append("[הפלט קוצר ל-16,000 תווים]")
         except InstallerError as exc:
-            sections.append("=== dumpsys device_policy: הפקודה נכשלה ===\\n" + str(exc))
+            sections.append("=== dumpsys device_policy: הפקודה נכשלה ===\n" + str(exc))
         try:
             package = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
             relevant = [line for line in package.splitlines()
                         if re.search(r"(?i)(enabled=|installed=|User \d+:|manuldeviceadmin|deviceadmin|receiver)", line)]
-            sections.append("=== פרטי חבילת מנעול (שורות רלוונטיות) ===\\n" +
-                            ("\\n".join(relevant[:100]) if relevant else "לא נמצאו שורות רלוונטיות."))
+            sections.append("=== פרטי חבילת מנעול (שורות רלוונטיות) ===\n" +
+                            ("\n".join(relevant[:100]) if relevant else "לא נמצאו שורות רלוונטיות."))
         except InstallerError as exc:
-            sections.append("=== פרטי חבילת מנעול ===\\n" + str(exc))
-        self.set(diagnostic="\\n\\n".join(sections))
+            sections.append("=== פרטי חבילת מנעול ===\n" + str(exc))
+        self.set(diagnostic="\n\n".join(sections))
         self.set(message="האבחון הסתיים. לא בוצעו שינויים בטלפון.")
 
     def install(self, serial):
