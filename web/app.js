@@ -54,7 +54,7 @@ function render() {
   $("file").disabled = busy;
   document.querySelector(".file-button").classList.toggle("disabled", busy);
   $("check").disabled = busy || !readyDevice();
-  $("install").disabled = busy || !readyDevice() || !state.apk || !checked || !state.checks?.owner_verified || state.success;
+  $("install").disabled = busy || !readyDevice() || !state.apk || !checked || !state.checks?.owner_verified || Boolean(state.checks?.owners?.length) || state.success;
   $("apk-status").hidden = !state.apk_label;
   $("apk-status").textContent = state.apk_label ? `קובץ מוכן: ${state.apk_label}` : "";
   $("job").hidden = !busy;
