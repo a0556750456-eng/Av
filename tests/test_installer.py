@@ -115,27 +115,37 @@ class ProvisionTests(unittest.TestCase):
             def fake_adb(serial, *args, **kwargs):
                 if args[:2] == ("install", "-r"):
                     return "Success"
+                if args[:3] == ("shell", "dumpsys", "package"):
+                    return "\n".join([installer.ADMIN[0], *installer.SERVICES[0]])
+                if args[:3] == ("shell", "dpm", "set-device-owner"):
+                    return "Success: Device owner set"
                 if args[:2] == ("shell", "monkey"):
                     return "Events injected: 1"
                 raise AssertionError("Unexpected device-changing ADB command: " + repr(args))
 
-            with mock.patch.object(installer, "preflight", return_value=([], [])), \
+            owner = f"User  0: admin={installer.ADMIN[0]},DeviceOwner"
+            with mock.patch.object(installer, "preflight",
+                                   side_effect=[([], []), ([], [owner])]), \
                  mock.patch.object(installer, "adb", side_effect=fake_adb) as adb:
                 state.install("abc")
                 self.assertTrue(state.snapshot()["success"])
+                self.assertTrue(state.snapshot()["owner_set"])
+                adb.assert_any_call("abc", "shell", "dpm", "set-device-owner", installer.ADMIN[0],
+                                    timeout=60)
                 adb.assert_any_call("abc", "shell", "monkey", "-p", installer.PACKAGE, "-c",
                                     "android.intent.category.LAUNCHER", "1")
-                self.assertEqual(adb.call_count, 2)
+                self.assertEqual(adb.call_count, 4)
 
-    def test_accessibility_verification_failure_is_not_success(self):
+    def test_device_owner_verification_failure_is_not_success(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
             path = Path(directory) / "app.apk"
             path.write_bytes(b"apk")
             state.select_file(path, "app.apk")
             responses = ["Success", "\n".join([installer.ADMIN[0], *installer.SERVICES[0]]),
-                         "Success: Device owner set", "null", "", "", "null", "0"]
-            with mock.patch.object(installer, "preflight", return_value=([], [])), \
+                         "Success: Device owner set"]
+            with mock.patch.object(installer, "preflight",
+                                   side_effect=[([], []), ([], [])]), \
                  mock.patch.object(installer, "adb", side_effect=responses):
                 with self.assertRaises(installer.InstallerError):
                     state.install("abc")

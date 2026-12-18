@@ -328,12 +328,22 @@ class State:
             if "INSTALL_FAILED_VERSION_DOWNGRADE" in output:
                 raise InstallerError("במכשיר מותקנת גרסה חדשה יותר. כדי למנוע אובדן נתונים או החלשת האפליקציה, ההתקנה נעצרה. יש להשתמש ב-APK בגרסה שווה או חדשה יותר.")
             raise InstallerError("התקנת ה-APK לא אושרה: " + output)
-        self.set(message="פותחים את מנעול בטלפון…", progress=75)
+        self.set(message="מגדירים את מנעול כבעל המכשיר…", progress=55)
+        dump = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
+        admin, _services = find_components(dump)
+        output = adb(serial, "shell", "dpm", "set-device-owner", admin, timeout=60)
+        if "success" not in output.lower():
+            raise InstallerError("הגדרת בעל המכשיר לא אושרה: " + output)
+        self.set(owner_set=True)
+        _accounts, owners = preflight(serial)
+        if not any(PACKAGE in owner for owner in owners):
+            raise InstallerError("בעל המכשיר הוגדר לכאורה, אך האימות נכשל. בדקו את מצב המכשיר לפני ניסיון נוסף.")
+        self.set(message="פותחים את מנעול בטלפון…", progress=85)
         output = adb(serial, "shell", "monkey", "-p", PACKAGE, "-c",
                      "android.intent.category.LAUNCHER", "1")
         if "Events injected: 1" not in output:
-            raise InstallerError("מנעול הותקנה, אך לא ניתן היה לפתוח אותה: " + output)
-        self.set(progress=100, message="מנעול הותקנה ונפתחה. הרשאות נוספות יש להגדיר ידנית בטלפון.", success=True)
+            raise InstallerError("מנעול הותקנה ובעל המכשיר הוגדר, אך לא ניתן היה לפתוח אותה: " + output)
+        self.set(progress=100, message="מנעול הותקנה, הוגדרה כבעל המכשיר ונפתחה. את שירותי הנגישות יש להפעיל ידנית בטלפון.", success=True)
 
     def poll_devices(self):
         while not self.stopping.is_set():
