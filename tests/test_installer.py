@@ -52,6 +52,14 @@ class ParsingTests(unittest.TestCase):
         with self.assertRaises(installer.InstallerError):
             installer.parse_policy_owners("Device Policy Manager state\n")
 
+    def test_merge_components_preserves_other_apps_and_dedupes(self):
+        existing = "com.other/.Service:com.manul.lock/.WhatsAppGuardAccessibilityService"
+        merged = installer.merge_components(existing, installer.ACCESSIBILITY_SERVICES[:3])
+        self.assertEqual(merged[0], "com.other/.Service")
+        self.assertEqual(len(merged), 4)  # other + 3 Manul, WhatsApp not duplicated
+        self.assertEqual(installer.merge_components("null", ["a/.B"]), ["a/.B"])
+        self.assertEqual(installer.merge_components("", []), [])
+
     def test_both_manifest_generations_and_unknown(self):
         for admin, services in zip(installer.ADMIN, installer.SERVICES):
             dump = "\n".join([admin, *services])
@@ -105,36 +113,71 @@ class ProvisionTests(unittest.TestCase):
                 adb.assert_not_called()
                 self.assertFalse(state.snapshot()["checks"]["ok"])
 
-    def test_install_does_not_modify_accessibility_services(self):
+    def test_install_provisions_special_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
             path = Path(directory) / "app.apk"
             path.write_bytes(b"apk")
             state.select_file(path, "app.apk")
+            dump = "\n".join([installer.ADMIN[1], *installer.ACCESSIBILITY_SERVICES[:5],
+                              installer.NOTIFICATION_LISTENER,
+                              "android.permission.WRITE_SECURE_SETTINGS"])
+            calls = []
 
             def fake_adb(serial, *args, **kwargs):
+                calls.append(args)
                 if args[:2] == ("install", "-r"):
                     return "Success"
                 if args[:3] == ("shell", "dumpsys", "package"):
-                    return "\n".join([installer.ADMIN[0], *installer.SERVICES[0]])
+                    return dump + "\nWRITE_SECURE_SETTINGS: granted=true"
                 if args[:3] == ("shell", "dpm", "set-device-owner"):
                     return "Success: Device owner set"
+                if args[:4] == ("shell", "settings", "get", "secure"):
+                    key = args[4]
+                    if key == "enabled_accessibility_services":
+                        return ":".join(["com.other/.Service",
+                                         *installer.ACCESSIBILITY_SERVICES[:5]])
+                    return installer.NOTIFICATION_LISTENER
+                if args[:3] == ("shell", "appops", "get"):
+                    return f"{args[4]}: allow"
+                if args[:4] == ("shell", "dumpsys", "deviceidle", "whitelist"):
+                    return installer.PACKAGE
                 if args[:2] == ("shell", "monkey"):
                     return "Events injected: 1"
-                raise AssertionError("Unexpected device-changing ADB command: " + repr(args))
+                return ""
 
-            owner = f"User  0: admin={installer.ADMIN[0]},DeviceOwner"
+            owner = f"User  0: admin={installer.ADMIN[1]},DeviceOwner"
             with mock.patch.object(installer, "preflight",
                                    side_effect=[([], []), ([], [owner])]), \
-                 mock.patch.object(installer, "adb", side_effect=fake_adb) as adb:
+                 mock.patch.object(installer, "adb", side_effect=fake_adb):
                 state.install("abc")
                 self.assertTrue(state.snapshot()["success"])
                 self.assertTrue(state.snapshot()["owner_set"])
-                adb.assert_any_call("abc", "shell", "dpm", "set-device-owner", installer.ADMIN[0],
-                                    timeout=60)
-                adb.assert_any_call("abc", "shell", "monkey", "-p", installer.PACKAGE, "-c",
-                                    "android.intent.category.LAUNCHER", "1")
-                self.assertEqual(adb.call_count, 4)
+                message = state.snapshot()["message"]
+                self.assertIn("WRITE_SECURE_SETTINGS", message)
+                self.assertIn("נגישות (5 שירותים)", message)
+                self.assertNotIn("לא הופעלו אוטומטית", message)
+                # Accessibility merge preserved the other app's service.
+                put = next(c for c in calls if c[:5] == (
+                    "shell", "settings", "put", "secure", "enabled_accessibility_services"))
+                self.assertIn("com.other/.Service", put[5])
+                for service in installer.ACCESSIBILITY_SERVICES[:5]:
+                    self.assertIn(service, put[5])
+                # Every special AppOp was set.
+                ops = {c[5] for c in calls if c[:4] == ("shell", "appops", "set", "--uid")}
+                self.assertEqual(ops, {op for op, _ in installer.SPECIAL_APPOPS})
+
+    def test_accessibility_readback_failure_is_not_success(self):
+        dump = "\n".join([installer.ADMIN[1], *installer.SERVICES[1]])
+
+        def fake_adb(serial, *args, **kwargs):
+            if args[:4] == ("shell", "settings", "get", "secure"):
+                return "null"  # nothing actually enabled
+            return ""
+
+        with mock.patch.object(installer, "adb", side_effect=fake_adb):
+            with self.assertRaises(installer.InstallerError):
+                installer.provision_permissions("abc", dump)
 
     def test_device_owner_verification_failure_is_not_success(self):
         with tempfile.TemporaryDirectory() as directory:
