@@ -29,6 +29,29 @@ SERVICES = [
      f"{PACKAGE}/.WhatsAppGuardAccessibilityService",
      f"{PACKAGE}/.MediaAndKeywordAccessibilityService"],
 ]
+# Every Accessibility service in the current manifest. The first three are
+# the core guards (required by find_components); AppLock and RemoteControl
+# are inert while their feature is off, so enabling the service only makes
+# the feature usable without a manual trip through Android Settings.
+ACCESSIBILITY_SERVICES = [
+    f"{PACKAGE}/.SettingsAndShadeAccessibilityService",
+    f"{PACKAGE}/.WhatsAppGuardAccessibilityService",
+    f"{PACKAGE}/.MediaAndKeywordAccessibilityService",
+    f"{PACKAGE}/.AppLockAccessibilityService",
+    f"{PACKAGE}/.RemoteControlAccessibilityService",
+    f"{PACKAGE}/.service.ManulAccessibilityService",
+]
+NOTIFICATION_LISTENER = f"{PACKAGE}/.ManulMediaNotificationListener"
+# Special-access AppOps that Android only grants from Settings screens
+# (or not at all for a sideloaded app). Labels are shown to the user.
+SPECIAL_APPOPS = [
+    ("GET_USAGE_STATS", "גישה לנתוני שימוש"),
+    ("SYSTEM_ALERT_WINDOW", "הצגה מעל אפליקציות"),
+    ("WRITE_SETTINGS", "שינוי הגדרות מערכת"),
+    ("REQUEST_INSTALL_PACKAGES", "התקנת אפליקציות"),
+    ("SCHEDULE_EXACT_ALARM", "אזעקות מדויקות"),
+    ("USE_FULL_SCREEN_INTENT", "התראות מסך מלא"),
+]
 MAX_APK = 2 * 1024 * 1024 * 1024
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -170,6 +193,125 @@ def find_components(dump):
     if not admin or not services:
         raise InstallerError("רכיבי הניהול או הנגישות של מנעול לא נמצאו ב-APK שהותקן. ודאו שבחרתם גרסה תואמת.")
     return admin, services
+
+
+def normalize_component(component):
+    """Expand the short pkg/.Class form Android sometimes stores."""
+    package, _, cls = component.partition("/")
+    if cls.startswith("."):
+        cls = package + cls
+    return f"{package}/{cls}"
+
+
+def merge_components(existing, additions):
+    """Merge component lists, preserving other apps' entries, deduped."""
+    merged, seen = [], set()
+    for entry in (existing or "").split(":"):
+        entry = entry.strip()
+        if not entry or entry == "null":
+            continue
+        key = normalize_component(entry)
+        if key not in seen:
+            seen.add(key)
+            merged.append(entry)
+    for component in additions:
+        key = normalize_component(component)
+        if key not in seen:
+            seen.add(key)
+            merged.append(component)
+    return merged
+
+
+def component_present(dump, component):
+    short = component.split("/", 1)[1]
+    return component in dump or (PACKAGE + short) in dump
+
+
+def provision_permissions(serial, dump):
+    """Grant every special access that cannot be granted in the app itself.
+
+    Returns (granted_labels, failed_labels). Critical items (core
+    Accessibility services, WRITE_SECURE_SETTINGS when the APK declares it)
+    raise InstallerError instead of being reported as a partial success.
+    Runtime permissions (camera, location, notifications, Bluetooth...),
+    VPN consent, the HOME role and the call-screening role are deliberately
+    not granted here: Android asks for them in context, protections stay
+    off by default, and taking a role would steal it from another app.
+    """
+    granted, failed = [], []
+
+    # WRITE_SECURE_SETTINGS: development permission, ADB/provisioning only.
+    # Without it Manul cannot restore its own Accessibility services after
+    # an update drops them.
+    if "WRITE_SECURE_SETTINGS" in dump:
+        adb(serial, "shell", "pm", "grant", PACKAGE,
+            "android.permission.WRITE_SECURE_SETTINGS")
+        verify = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
+        if not re.search(r"WRITE_SECURE_SETTINGS[^\n]*granted=true", verify):
+            raise InstallerError(
+                "הענקת WRITE_SECURE_SETTINGS לא אומתה במכשיר; ההתקנה לא הושלמה.")
+        granted.append("WRITE_SECURE_SETTINGS")
+
+    # Accessibility services present in this APK, preserving other apps'.
+    services = [c for c in ACCESSIBILITY_SERVICES if component_present(dump, c)]
+    if services:
+        existing = adb(serial, "shell", "settings", "get", "secure",
+                       "enabled_accessibility_services").strip()
+        merged = merge_components(existing, services)
+        adb(serial, "shell", "settings", "put", "secure",
+            "enabled_accessibility_services", ":".join(merged))
+        adb(serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1")
+        readback = adb(serial, "shell", "settings", "get", "secure",
+                       "enabled_accessibility_services").strip()
+        enabled = {normalize_component(e.strip()) for e in readback.split(":") if e.strip()}
+        missing = [c for c in services if normalize_component(c) not in enabled]
+        if missing:
+            raise InstallerError(
+                "הפעלת שירותי הנגישות לא אומתה במכשיר: " + ", ".join(missing))
+        granted.append(f"נגישות ({len(services)} שירותים)")
+
+    # Notification listener (media controls in the floating menu).
+    if component_present(dump, NOTIFICATION_LISTENER):
+        try:
+            existing = adb(serial, "shell", "settings", "get", "secure",
+                           "enabled_notification_listeners").strip()
+            merged = merge_components(existing, [NOTIFICATION_LISTENER])
+            adb(serial, "shell", "settings", "put", "secure",
+                "enabled_notification_listeners", ":".join(merged))
+            readback = adb(serial, "shell", "settings", "get", "secure",
+                           "enabled_notification_listeners").strip()
+            if normalize_component(NOTIFICATION_LISTENER) not in {
+                    normalize_component(e.strip()) for e in readback.split(":") if e.strip()}:
+                raise InstallerError("readback mismatch")
+            granted.append("גישה להתראות")
+        except InstallerError:
+            failed.append("גישה להתראות")
+
+    # Special-access AppOps.
+    for op, label in SPECIAL_APPOPS:
+        try:
+            try:
+                adb(serial, "shell", "appops", "set", "--uid", PACKAGE, op, "allow")
+            except InstallerError:
+                adb(serial, "shell", "appops", "set", PACKAGE, op, "allow")
+            readback = adb(serial, "shell", "appops", "get", PACKAGE, op)
+            if not re.search(rf"{op}:\s*allow", readback):
+                raise InstallerError("readback mismatch")
+            granted.append(label)
+        except InstallerError:
+            failed.append(label)
+
+    # Battery-optimization exemption so guards are not killed in background.
+    try:
+        adb(serial, "shell", "dumpsys", "deviceidle", "whitelist", f"+{PACKAGE}")
+        readback = adb(serial, "shell", "dumpsys", "deviceidle", "whitelist")
+        if PACKAGE not in readback:
+            raise InstallerError("readback mismatch")
+        granted.append("פטור מחיסכון בסוללה")
+    except InstallerError:
+        failed.append("פטור מחיסכון בסוללה")
+
+    return granted, failed
 
 
 def request_json(url):
@@ -338,12 +480,19 @@ class State:
         _accounts, owners = preflight(serial)
         if not any(PACKAGE in owner for owner in owners):
             raise InstallerError("בעל המכשיר הוגדר לכאורה, אך האימות נכשל. בדקו את מצב המכשיר לפני ניסיון נוסף.")
+        self.set(message="מעניקים הרשאות מיוחדות ומפעילים נגישות…", progress=70)
+        granted, failed = provision_permissions(serial, dump)
         self.set(message="פותחים את מנעול בטלפון…", progress=85)
         output = adb(serial, "shell", "monkey", "-p", PACKAGE, "-c",
                      "android.intent.category.LAUNCHER", "1")
         if "Events injected: 1" not in output:
             raise InstallerError("מנעול הותקנה ובעל המכשיר הוגדר, אך לא ניתן היה לפתוח אותה: " + output)
-        self.set(progress=100, message="מנעול הותקנה, הוגדרה כבעל המכשיר ונפתחה. את שירותי הנגישות יש להפעיל ידנית בטלפון.", success=True)
+        message = ("מנעול הותקנה, הוגדרה כבעל המכשיר ונפתחה. "
+                   "הרשאות שהופעלו ואומתו: " + ", ".join(granted) + ".")
+        if failed:
+            message += (" לא הופעלו אוטומטית ויש לאשר ידנית בהגדרות הטלפון: "
+                        + ", ".join(failed) + ".")
+        self.set(progress=100, message=message, success=True)
 
     def poll_devices(self):
         while not self.stopping.is_set():
