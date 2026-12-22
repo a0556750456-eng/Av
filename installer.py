@@ -138,28 +138,28 @@ def parse_policy_owners(output):
         raise InstallerError("Android חסמה את קריאת device_policy.")
 
     looks_like_dump = (
-        re.search(r"(?i)Device\\s+Policy\\s+Manager\\s+state", raw)
-        or re.search(r"(?im)^\\s*Enabled\\s+Device\\s+Admins", raw)
-        or re.search(r"(?i)\\bDevice\\s+Admin\\s+Info\\b", raw)
-        or re.search(r"(?i)\\bmDeviceOwner\\b", raw)
+        re.search(r"(?i)Device\s+Policy\s+Manager\s+state", raw)
+        or re.search(r"(?im)^\s*Enabled\s+Device\s+Admins", raw)
+        or re.search(r"(?i)\bDevice\s+Admin\s+Info\b", raw)
+        or re.search(r"(?i)\bmDeviceOwner\b", raw)
     )
     if not looks_like_dump:
         raise InstallerError("מבנה dumpsys device_policy אינו מזוהה.")
 
     in_device_owner = False
     for line in lines:
-        if re.search(r"(?i)^\\s*Device\\s+Owner\\b(?!\\s+Type\\s*:).*:?\\s*$", line):
+        if re.search(r"(?i)^\s*Device\s+Owner\b(?!\s+Type\s*:).*:?\s*$", line):
             in_device_owner = True
-        elif re.search(r"(?i)^\\s*(?:Profile\\s+Owner|Managed\\s+Profile)\\b.*:?\\s*$", line):
+        elif re.search(r"(?i)^\s*(?:Profile\s+Owner|Managed\s+Profile)\b.*:?\s*$", line):
             in_device_owner = False
 
-        if not in_device_owner and not re.search(r"(?i)\\bDeviceOwner\\b", line):
+        if not in_device_owner and not re.search(r"(?i)\bDeviceOwner\b", line):
             continue
 
         match = (
-            re.search(r"(?i)admin\\s*=\\s*(?:ComponentInfo\\{)?([A-Za-z0-9_.]+)/", line)
-            or re.search(r"(?i)ComponentInfo\\{([A-Za-z0-9_.]+)/", line)
-            or re.search(r"(?i)^\\s*package\\s*[:=]\\s*([A-Za-z0-9_.]+)", line)
+            re.search(r"(?i)admin\s*=\s*(?:ComponentInfo\{)?([A-Za-z0-9_.]+)/", line)
+            or re.search(r"(?i)ComponentInfo\{([A-Za-z0-9_.]+)/", line)
+            or re.search(r"(?i)^\s*package\s*[:=]\s*([A-Za-z0-9_.]+)", line)
         )
         if match:
             return [line.strip()]
