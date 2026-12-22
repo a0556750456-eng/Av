@@ -95,7 +95,7 @@ class ProvisionTests(unittest.TestCase):
                 return "Android vendor-specific owner output"
             if args[:3] == ("shell", "dumpsys", "device_policy"):
                 return ("Device Owner: admin=ComponentInfo{"
-                        "com.manul.lock/.admin.ManulDeviceAdminReceiver}\\n")
+                        "com.manul.lock/.admin.ManulDeviceAdminReceiver}\n")
             raise AssertionError(args)
 
         with mock.patch.object(installer, "adb", side_effect=fake_adb):
@@ -165,6 +165,7 @@ class ProvisionTests(unittest.TestCase):
 
             owner = f"User  0: admin={installer.ADMIN[1]},DeviceOwner"
             with mock.patch.object(installer, "android_sdk_version", return_value=28), \
+                 mock.patch.object(installer, "device_provisioned_state", return_value="0"), \
                  mock.patch.object(installer, "preflight",
                                    side_effect=[([], []), ([], [owner])]), \
                  mock.patch.object(installer, "adb", side_effect=fake_adb):
