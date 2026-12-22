@@ -2,7 +2,7 @@ name: Build Windows installer
 
 on:
   push:
-    branches: [main, fix-device-owner-detection]
+    branches: [main, fix-device-owner-detection, fix/adb-only-provisioning-guidance]
   workflow_dispatch:
 
 permissions:
