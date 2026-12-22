@@ -124,6 +124,7 @@ class ProvisionTests(unittest.TestCase):
             with mock.patch.object(installer, "android_sdk_version", return_value=28), \
                  mock.patch.object(installer, "device_provisioned_state", return_value="0"), \
                  mock.patch.object(installer, "preflight", return_value=([{"name": "a", "type": "b"}], [])), \
+                 mock.patch.object(installer, "device_users", return_value=[{"id": 0, "name": "Owner", "kind": "משתמש ראשי"}]), \
                  mock.patch.object(installer, "adb") as adb:
                 with self.assertRaises(installer.InstallerError):
                     state.install("abc")
@@ -168,6 +169,7 @@ class ProvisionTests(unittest.TestCase):
                  mock.patch.object(installer, "device_provisioned_state", return_value="0"), \
                  mock.patch.object(installer, "preflight",
                                    side_effect=[([], []), ([], [owner])]), \
+                 mock.patch.object(installer, "device_users", return_value=[{"id": 0, "name": "Owner", "kind": "משתמש ראשי"}]), \
                  mock.patch.object(installer, "adb", side_effect=fake_adb):
                 state.install("abc")
                 self.assertTrue(state.snapshot()["success"])
@@ -241,6 +243,7 @@ class ProvisionTests(unittest.TestCase):
                  mock.patch.object(installer, "device_provisioned_state", return_value="0"), \
                  mock.patch.object(installer, "preflight",
                                    side_effect=[([], []), ([], [])]), \
+                 mock.patch.object(installer, "device_users", return_value=[{"id": 0, "name": "Owner", "kind": "משתמש ראשי"}]), \
                  mock.patch.object(installer, "adb", side_effect=responses):
                 with self.assertRaises(installer.InstallerError):
                     state.install("abc")
