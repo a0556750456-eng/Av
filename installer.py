@@ -356,13 +356,19 @@ def request_json(url):
 
 
 def latest_release():
+    """Return the newest published stable release, falling back to prerelease only if needed."""
     try:
-        return request_json(API + "/latest")
+        release = request_json(API + "/latest")
+        if release and not release.get("draft") and not release.get("prerelease"):
+            return release
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
+
     releases = request_json(API + "?per_page=100")
-    release = next((r for r in releases if not r.get("draft") and r.get("prerelease")), None)
+    published = [r for r in releases if not r.get("draft")]
+    stable = next((r for r in published if not r.get("prerelease")), None)
+    release = stable or next((r for r in published if r.get("prerelease")), None)
     if not release:
         raise InstallerError("לא נמצאה גרסה רשמית או גרסת ניסיון זמינה ב-GitHub.")
     return release
