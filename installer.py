@@ -180,6 +180,17 @@ def android_sdk_version(serial):
     return int(value)
 
 
+def device_provisioned_state(serial):
+    value = adb(serial, "shell", "settings", "get", "global",
+                "device_provisioned", timeout=10).strip()
+    if value not in ("0", "1"):
+        raise InstallerError(
+            "Android לא החזירה מצב הגדרה ברור (device_provisioned). "
+            "לא ננסה לשנות את מצב הניהול בלי לוודא שהמכשיר מוכן."
+        )
+    return value
+
+
 def preflight(serial):
     devices = parse_devices(command(["devices", "-l"]))
     if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
@@ -444,33 +455,65 @@ class State:
                  message="בדיקת החיבור והחשבונות הושלמה.")
 
     def diagnose(self, serial):
-        """Collect read-only Android device-policy diagnostics; never changes device state."""
+        """Collect a short, readable readiness report without changing the device."""
         devices = parse_devices(command(["devices", "-l"]))
         if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
             raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר.")
-        sections = []
+
+        lines = ["סיכום אבחון — לא בוצעו שינויים בטלפון."]
         try:
-            owners = adb(serial, "shell", "dpm", "list-owners", timeout=60)
-            sections.append("=== dpm list-owners ===\n" + owners)
+            sdk = android_sdk_version(serial)
+            release = adb(serial, "shell", "getprop", "ro.build.version.release", timeout=10).strip()
+            supported = sdk in (28, 29)
+            lines.append(
+                f"גרסת Android: {release or 'לא ידועה'} (API {sdk}) — "
+                f"{'נתמכת' if supported else 'לא נתמכת; המתקין מיועד ל-Android 9 ו-10'}."
+            )
         except InstallerError as exc:
-            sections.append("=== dpm list-owners: הפקודה נכשלה ===\n" + str(exc))
+            lines.append("גרסת Android: לא ניתן לזהות. " + str(exc))
+
         try:
-            policy = adb(serial, "shell", "dumpsys", "device_policy", timeout=90)
-            sections.append("=== dumpsys device_policy ===\n" + policy[:16000])
-            if len(policy) > 16000:
-                sections.append("[הפלט קוצר ל-16,000 תווים]")
+            provisioned = device_provisioned_state(serial)
+            lines.append(
+                "הגדרה ראשונית של Android: "
+                + ("כבר הושלמה — נדרש איפוס יצרן לפני Device Owner."
+                   if provisioned == "1" else "טרם הושלמה — תנאי זה תקין.")
+            )
         except InstallerError as exc:
-            sections.append("=== dumpsys device_policy: הפקודה נכשלה ===\n" + str(exc))
+            lines.append("מצב ההגדרה הראשונית: לא ניתן לאמת. " + str(exc))
+
+        try:
+            accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
+            lines.append(
+                f"חשבונות פעילים: {len(accounts)} — "
+                + ("יש להסיר אותם לפני ההתקנה." if accounts else "לא נמצאו חשבונות.")
+            )
+        except InstallerError as exc:
+            lines.append("בדיקת חשבונות: לא הושלמה. " + str(exc))
+
+        try:
+            owners = read_device_owners(serial)
+            lines.append(
+                "Device Owner: "
+                + ("לא מוגדר — אפשר להמשיך אם שאר התנאים תקינים."
+                   if not owners else "כבר מוגדר: " + " | ".join(owners))
+            )
+        except InstallerError as exc:
+            lines.append("בדיקת Device Owner: לא ניתן לאמת. " + str(exc))
+
         try:
             package = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
-            relevant = [line for line in package.splitlines()
-                        if re.search(r"(?i)(enabled=|installed=|User \d+:|manuldeviceadmin|deviceadmin|receiver)", line)]
-            sections.append("=== פרטי חבילת מנעול (שורות רלוונטיות) ===\n" +
-                            ("\n".join(relevant[:100]) if relevant else "לא נמצאו שורות רלוונטיות."))
+            admin = next((candidate for candidate in ADMIN
+                          if candidate in package or PACKAGE + candidate.split("/", 1)[1] in package), None)
+            lines.append(
+                "רכיב מנהל המכשיר של מנעול: "
+                + (admin if admin else "לא נמצא כרגע; הוא ייבדק שוב לאחר התקנת ה-APK.")
+            )
         except InstallerError as exc:
-            sections.append("=== פרטי חבילת מנעול ===\n" + str(exc))
-        self.set(diagnostic="\n\n".join(sections))
-        self.set(message="האבחון הסתיים. לא בוצעו שינויים בטלפון.")
+            lines.append("בדיקת חבילת מנעול: " + str(exc))
+
+        self.set(diagnostic="\n".join(lines))
+        self.set(message="האבחון הסתיים. מוצג סיכום ברור של התנאים להפעלת Device Owner.")
 
     def install(self, serial):
         apk = self.snapshot()["apk"]
@@ -483,6 +526,13 @@ class State:
             raise InstallerError(
                 f"המתקין הזה מיועד כרגע ל-Android 9 ו-10. "
                 f"זוהתה גרסה {release or 'לא ידועה'} (API {sdk})."
+            )
+        provisioned = device_provisioned_state(serial)
+        if provisioned == "1":
+            raise InstallerError(
+                "המכשיר כבר סיים את ההגדרה הראשונית של Android. "
+                "הסרת חשבון Google לבדה אינה מספיקה להגדרת Device Owner. "
+                "יש לבצע איפוס להגדרות יצרן ולהריץ את המתקין לפני השלמת ההגדרה הראשונית."
             )
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
