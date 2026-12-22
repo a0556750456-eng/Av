@@ -248,6 +248,17 @@ class ProvisionTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_stable_release_is_preferred_over_newer_prerelease_fallback(self):
+        not_found = urllib.error.HTTPError(installer.API, 404, "not found", {}, None)
+        with mock.patch.object(installer, "request_json", side_effect=[
+            not_found,
+            [
+                {"draft": False, "prerelease": True, "tag_name": "v2-beta"},
+                {"draft": False, "prerelease": False, "tag_name": "v1-stable"},
+            ],
+        ]):
+            self.assertEqual(installer.latest_release()["tag_name"], "v1-stable")
+
     def test_prerelease_fallback_only_for_no_stable_release(self):
         not_found = urllib.error.HTTPError(installer.API, 404, "not found", {}, None)
         with mock.patch.object(installer, "request_json", side_effect=[
