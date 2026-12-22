@@ -211,7 +211,7 @@ class ProvisionTests(unittest.TestCase):
                  mock.patch.object(installer, "read_device_owners") as owners:
                 state.diagnose("abc")
             report = state.snapshot()["diagnostic"]
-            self.assertIn("אי אפשר להגדיר Device Owner במצב הנוכחי", report)
+            self.assertIn("מסלול ADB של המתקין אינו יכול להגדיר Device Owner", report)
             self.assertIn("הבדיקה דולגה", report)
             self.assertNotIn("usage: dpm", report)
             owners.assert_not_called()
