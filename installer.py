@@ -149,27 +149,28 @@ def read_device_owners(serial):
     dumpsys device_policy representation instead of treating the device
     as unverified immediately.
     """
-    primary_error = ""
     try:
         owners_output = adb(serial, "shell", "dpm", "list-owners", timeout=60)
         try:
             return parse_owners(owners_output)
-        except InstallerError as exc:
-            primary_error = str(exc)
+        except InstallerError:
+            # Several Android 10 vendor builds print the generic dpm usage
+            # page for an unsupported subcommand. Never show that dump to users.
+            pass
     except InstallerError as exc:
         detail = str(exc).lower()
-        if "unknown command" not in detail or "list-owners" not in detail:
+        if "unknown command" not in detail and "usage: dpm" not in detail:
             raise
-        primary_error = str(exc)
 
     policy_dump = adb(serial, "shell", "dumpsys", "device_policy", timeout=60)
     try:
         return parse_policy_owners(policy_dump)
     except InstallerError as exc:
         raise InstallerError(
-            "לא ניתן לאמת את מצב Device Owner. "
-            "גם dpm list-owners וגם dumpsys device_policy החזירו פורמט לא מזוהה. "
-            f"פירוט dpm: {primary_error}. פירוט device_policy: {exc}"
+            "Android לא החזירה שורת Device Owner שאפשר לזהות. "
+            "בדיקת dpm list-owners אינה נתמכת במכשיר הזה, "
+            "וגם dumpsys device_policy לא סיפק פורמט מוכר. "
+            "לא בוצעו שינויים בטלפון."
         ) from exc
 
 
@@ -472,11 +473,13 @@ class State:
         except InstallerError as exc:
             lines.append("גרסת Android: לא ניתן לזהות. " + str(exc))
 
+        provisioned = None
         try:
             provisioned = device_provisioned_state(serial)
             lines.append(
                 "הגדרה ראשונית של Android: "
-                + ("כבר הושלמה — נדרש איפוס יצרן לפני Device Owner."
+                + ("כבר הושלמה — אי אפשר להגדיר Device Owner במצב הנוכחי. "
+                   "נדרש איפוס יצרן, ורק לאחריו להפעיל את המתקין לפני השלמת ההגדרה."
                    if provisioned == "1" else "טרם הושלמה — תנאי זה תקין.")
             )
         except InstallerError as exc:
@@ -491,15 +494,20 @@ class State:
         except InstallerError as exc:
             lines.append("בדיקת חשבונות: לא הושלמה. " + str(exc))
 
-        try:
-            owners = read_device_owners(serial)
-            lines.append(
-                "Device Owner: "
-                + ("לא מוגדר — אפשר להמשיך אם שאר התנאים תקינים."
-                   if not owners else "כבר מוגדר: " + " | ".join(owners))
-            )
-        except InstallerError as exc:
-            lines.append("בדיקת Device Owner: לא ניתן לאמת. " + str(exc))
+        if provisioned == "1":
+            # Device Owner provisioning is already blocked by the completed
+            # setup wizard. Avoid a noisy, irrelevant OEM-specific dpm probe.
+            lines.append("Device Owner: לא ניתן להגדיר במצב הנוכחי; הבדיקה דולגה כי ההגדרה הראשונית כבר הושלמה.")
+        else:
+            try:
+                owners = read_device_owners(serial)
+                lines.append(
+                    "Device Owner: "
+                    + ("לא מוגדר — אפשר להמשיך אם שאר התנאים תקינים."
+                       if not owners else "כבר מוגדר: " + " | ".join(owners))
+                )
+            except InstallerError as exc:
+                lines.append("בדיקת Device Owner: לא ניתן לאמת. " + str(exc))
 
         try:
             package = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
