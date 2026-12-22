@@ -224,7 +224,7 @@ class ProvisionTests(unittest.TestCase):
             state.select_file(path, "app.apk")
             with mock.patch.object(installer, "android_sdk_version", return_value=28), \
                  mock.patch.object(installer, "device_provisioned_state", return_value="1"), \
-                 mock.patch.object(installer, "preflight") as preflight:
+                 mock.patch.object(installer, "preflight", return_value=([{"name": "account", "type": "test"}], [])) as preflight:
                 with self.assertRaisesRegex(installer.InstallerError, "נמצאו חשבונות"):
                     state.install("abc")
                 preflight.assert_called_once_with("abc")
