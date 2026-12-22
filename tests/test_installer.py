@@ -155,7 +155,7 @@ class ProvisionTests(unittest.TestCase):
 
             owner = f"User  0: admin={installer.ADMIN[1]},DeviceOwner"
             with mock.patch.object(installer, "preflight",
-                                   side_effect=[([], []), ([], [owner])]), \\
+                                   side_effect=[([], []), ([], [owner])]), \
                  mock.patch.object(installer, "adb", side_effect=fake_adb):
                 state.install("abc")
                 self.assertTrue(state.snapshot()["success"])
