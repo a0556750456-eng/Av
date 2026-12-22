@@ -116,7 +116,7 @@ def parse_accounts(output):
 def parse_users(output):
     """Parse Android users and work profiles; unknown output must not look safe."""
     users = []
-    for match in re.finditer(r"UserInfo\\{(?P<id>\\d+):(?P<name>[^:]*):(?P<flags>[0-9a-fA-F]+)\\}", output):
+    for match in re.finditer(r"UserInfo\{(?P<id>\d+):(?P<name>[^:]*):(?P<flags>[0-9a-fA-F]+)\}", output):
         flags = int(match.group("flags"), 16)
         if flags & 0x20:
             kind = "פרופיל עבודה"
@@ -142,7 +142,7 @@ def open_account_settings(serial):
     """Open the account screen using the same ordered intents as Switch Installer."""
     attempts = [
         ("shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"),
-        ("shell", "am", "start", "-n", r"com.android.settings/.Settings\\$AccountDashboardActivity"),
+        ("shell", "am", "start", "-n", r"com.android.settings/.Settings\$AccountDashboardActivity"),
         ("shell", "am", "start", "-a", "android.settings.SETTINGS"),
     ]
     for args in attempts:
