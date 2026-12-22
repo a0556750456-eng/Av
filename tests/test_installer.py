@@ -52,6 +52,23 @@ class ParsingTests(unittest.TestCase):
         with self.assertRaises(installer.InstallerError):
             installer.parse_policy_owners("Device Policy Manager state\n")
 
+    def test_legacy_android_9_to_11_empty_admin_section_means_no_owner(self):
+        output = ("Current Device Policy Manager state:\\n"
+                  "  Enabled Device Admins (User 0, provisioningState: 0):\\n"
+                  "    mPasswordOwner=-1\\n"
+                  "  Constants:\\n"
+                  "    SOME_CONSTANT: 123\\n"
+                  "  Device policy cache\\n")
+        self.assertEqual(installer.parse_policy_owners(output), [])
+
+    def test_legacy_admin_section_with_unknown_admin_fails_closed(self):
+        output = ("Current Device Policy Manager state:\\n"
+                  "  Enabled Device Admins (User 0, provisioningState: 0):\\n"
+                  "    admin=ComponentInfo{com.example/.Admin}\\n"
+                  "  Constants:\\n")
+        with self.assertRaises(installer.InstallerError):
+            installer.parse_policy_owners(output)
+
     def test_merge_components_preserves_other_apps_and_dedupes(self):
         existing = "com.other/.Service:com.manul.lock/.WhatsAppGuardAccessibilityService"
         merged = installer.merge_components(existing, installer.ACCESSIBILITY_SERVICES[:3])
@@ -113,13 +130,13 @@ class ProvisionTests(unittest.TestCase):
                 adb.assert_not_called()
                 self.assertFalse(state.snapshot()["checks"]["ok"])
 
-    def test_install_provisions_special_permissions(self):
+    def test_install_sets_only_device_owner_and_does_not_change_other_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
             path = Path(directory) / "app.apk"
             path.write_bytes(b"apk")
             state.select_file(path, "app.apk")
-            dump = "\n".join([installer.ADMIN[1], *installer.ACCESSIBILITY_SERVICES[:5],
+            dump = "\\n".join([installer.ADMIN[1], *installer.ACCESSIBILITY_SERVICES,
                               installer.NOTIFICATION_LISTENER,
                               "android.permission.WRITE_SECURE_SETTINGS"])
             calls = []
@@ -129,43 +146,25 @@ class ProvisionTests(unittest.TestCase):
                 if args[:2] == ("install", "-r"):
                     return "Success"
                 if args[:3] == ("shell", "dumpsys", "package"):
-                    return dump + "\nWRITE_SECURE_SETTINGS: granted=true"
+                    return dump
                 if args[:3] == ("shell", "dpm", "set-device-owner"):
                     return "Success: Device owner set"
-                if args[:4] == ("shell", "settings", "get", "secure"):
-                    key = args[4]
-                    if key == "enabled_accessibility_services":
-                        return ":".join(["com.other/.Service",
-                                         *installer.ACCESSIBILITY_SERVICES[:5]])
-                    return installer.NOTIFICATION_LISTENER
-                if args[:3] == ("shell", "appops", "get"):
-                    return f"{args[4]}: allow"
-                if args[:4] == ("shell", "dumpsys", "deviceidle", "whitelist"):
-                    return installer.PACKAGE
                 if args[:2] == ("shell", "monkey"):
                     return "Events injected: 1"
                 return ""
 
             owner = f"User  0: admin={installer.ADMIN[1]},DeviceOwner"
             with mock.patch.object(installer, "preflight",
-                                   side_effect=[([], []), ([], [owner])]), \
+                                   side_effect=[([], []), ([], [owner])]), \\
                  mock.patch.object(installer, "adb", side_effect=fake_adb):
                 state.install("abc")
                 self.assertTrue(state.snapshot()["success"])
                 self.assertTrue(state.snapshot()["owner_set"])
-                message = state.snapshot()["message"]
-                self.assertIn("WRITE_SECURE_SETTINGS", message)
-                self.assertIn("נגישות (5 שירותים)", message)
-                self.assertNotIn("לא הופעלו אוטומטית", message)
-                # Accessibility merge preserved the other app's service.
-                put = next(c for c in calls if c[:5] == (
-                    "shell", "settings", "put", "secure", "enabled_accessibility_services"))
-                self.assertIn("com.other/.Service", put[5])
-                for service in installer.ACCESSIBILITY_SERVICES[:5]:
-                    self.assertIn(service, put[5])
-                # Every special AppOp was set.
-                ops = {c[5] for c in calls if c[:4] == ("shell", "appops", "set", "--uid")}
-                self.assertEqual(ops, {op for op, _ in installer.SPECIAL_APPOPS})
+                self.assertIn("הוגדרה ואומתה כבעלת המכשיר", state.snapshot()["message"])
+                self.assertIn("לא שונו הגדרות נגישות", state.snapshot()["message"])
+                self.assertFalse(any(c[:3] == ("shell", "settings", "put") for c in calls))
+                self.assertFalse(any(c[:3] == ("shell", "appops", "set") for c in calls))
+                self.assertFalse(any(c[:3] == ("shell", "pm", "grant") for c in calls))
 
     def test_accessibility_readback_failure_is_not_success(self):
         dump = "\n".join([installer.ADMIN[1], *installer.SERVICES[1]])
