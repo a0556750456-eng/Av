@@ -555,7 +555,11 @@ class State:
         # result is the Device Owner state read back from Android itself.
         _accounts, owners = preflight(serial)
         expected = normalize_component(admin)
-        owner_confirmed = any(expected in normalize_component(owner) for owner in owners)
+        owner_confirmed = any(
+            normalize_component(component) == expected
+            for owner in owners
+            for component in re.findall(r"([A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)", owner)
+        )
         if not owner_confirmed:
             raise InstallerError(
                 "Android לא אישרה את הגדרת מנעול כ-Device Owner. "
