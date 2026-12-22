@@ -53,19 +53,19 @@ class ParsingTests(unittest.TestCase):
             installer.parse_policy_owners("Device Policy Manager state\n")
 
     def test_legacy_android_9_to_11_empty_admin_section_means_no_owner(self):
-        output = ("Current Device Policy Manager state:\\n"
-                  "  Enabled Device Admins (User 0, provisioningState: 0):\\n"
-                  "    mPasswordOwner=-1\\n"
-                  "  Constants:\\n"
-                  "    SOME_CONSTANT: 123\\n"
-                  "  Device policy cache\\n")
+        output = ("Current Device Policy Manager state:\n"
+                  "  Enabled Device Admins (User 0, provisioningState: 0):\n"
+                  "    mPasswordOwner=-1\n"
+                  "  Constants:\n"
+                  "    SOME_CONSTANT: 123\n"
+                  "  Device policy cache\n")
         self.assertEqual(installer.parse_policy_owners(output), [])
 
     def test_legacy_admin_section_with_unknown_admin_fails_closed(self):
-        output = ("Current Device Policy Manager state:\\n"
-                  "  Enabled Device Admins (User 0, provisioningState: 0):\\n"
-                  "    admin=ComponentInfo{com.example/.Admin}\\n"
-                  "  Constants:\\n")
+        output = ("Current Device Policy Manager state:\n"
+                  "  Enabled Device Admins (User 0, provisioningState: 0):\n"
+                  "    admin=ComponentInfo{com.example/.Admin}\n"
+                  "  Constants:\n")
         with self.assertRaises(installer.InstallerError):
             installer.parse_policy_owners(output)
 
@@ -136,7 +136,7 @@ class ProvisionTests(unittest.TestCase):
             path = Path(directory) / "app.apk"
             path.write_bytes(b"apk")
             state.select_file(path, "app.apk")
-            dump = "\\n".join([installer.ADMIN[1], *installer.ACCESSIBILITY_SERVICES,
+            dump = "\n".join([installer.ADMIN[1], *installer.ACCESSIBILITY_SERVICES,
                               installer.NOTIFICATION_LISTENER,
                               "android.permission.WRITE_SECURE_SETTINGS"])
             calls = []
