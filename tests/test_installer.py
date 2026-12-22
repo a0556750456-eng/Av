@@ -198,6 +198,24 @@ class ProvisionTests(unittest.TestCase):
             with self.assertRaises(installer.InstallerError):
                 installer.provision_permissions("abc", dump)
 
+    def test_diagnose_skips_noisy_owner_probe_after_setup_is_complete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = installer.State(directory)
+            with mock.patch.object(installer, "command",
+                                   return_value="List of devices attached\nabc device\n"), \
+                 mock.patch.object(installer, "android_sdk_version", return_value=29), \
+                 mock.patch.object(installer, "adb", side_effect=[
+                     "10", "Accounts: 0", "package dump",
+                 ]), \
+                 mock.patch.object(installer, "device_provisioned_state", return_value="1"), \
+                 mock.patch.object(installer, "read_device_owners") as owners:
+                state.diagnose("abc")
+            report = state.snapshot()["diagnostic"]
+            self.assertIn("אי אפשר להגדיר Device Owner במצב הנוכחי", report)
+            self.assertIn("הבדיקה דולגה", report)
+            self.assertNotIn("usage: dpm", report)
+            owners.assert_not_called()
+
     def test_install_rejects_already_provisioned_android_device(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
