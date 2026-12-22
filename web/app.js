@@ -54,6 +54,7 @@ function render() {
   $("file").disabled = busy;
   document.querySelector(".file-button").classList.toggle("disabled", busy);
   $("check").disabled = busy || !readyDevice();
+  $("prepare-accounts").disabled = busy || !readyDevice();
   $("diagnose").disabled = busy || !readyDevice();
   $("diagnostic").hidden = !state.diagnostic;
   $("diagnostic-output").textContent = state.diagnostic || "";
@@ -95,6 +96,8 @@ function render() {
       "החיבור תקין; אימות Device Owner לא הושלם"));
     for (const account of c.accounts) box.append(node("div", `${account.name} — ${account.type}`, "account"));
     for (const owner of c.owners) box.append(node("div", `בעל מכשיר קיים: ${owner}`, "account"));
+    for (const user of (c.extra_users || [])) box.append(node("div",
+      `${user.kind} נוסף (מזהה ${user.id}) — נדרש טיפול ידני במכשיר`, "account"));
     if (!c.owner_verified) box.append(node("div",
       "אפשר להמשיך לשלב הבא במצב בדיקה. פעולת ההתקנה נשארת חסומה עד לאימות בעלות.",
       "account"));
@@ -118,6 +121,7 @@ $("back").addEventListener("click", () => { step--; clientError = ""; render(); 
 $("next").addEventListener("click", () => { step++; clientError = ""; render(); });
 $("download").addEventListener("click", () => run("/api/download"));
 $("check").addEventListener("click", () => run("/api/check", {serial: selected}));
+$("prepare-accounts").addEventListener("click", () => run("/api/prepare-accounts", {serial: selected}));
 $("diagnose").addEventListener("click", () => run("/api/diagnose", {serial: selected}));
 $("install").addEventListener("click", () => run("/api/install", {serial: selected}));
 $("file").addEventListener("change", () => {
