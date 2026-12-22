@@ -124,21 +124,53 @@ def parse_owners(output):
 
 
 def parse_policy_owners(output):
-    """Read the device-owner state from dumpsys device_policy output."""
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if re.search(r"(?i)device owner(?:\s*\(user\s+\d+\))?\s*:", line):
-            value = line.split(":", 1)[1].strip()
-            if re.fullmatch(r"(?i)(?:null|none|<none>|no device owner)", value):
-                return []
-            if re.search(r"(?i)(?:ComponentInfo\{|admin=|[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)", value):
-                return [line.strip()]
-            # Some Android releases print the owner component on the next line.
-            for candidate in lines[index + 1:index + 4]:
-                if re.search(r"(?i)(?:ComponentInfo\{|admin=)", candidate):
-                    return [candidate.strip()]
-            raise InstallerError("פורמט בעל המכשיר ב-dumpsys device_policy אינו מוכר; לא בוצע שינוי במכשיר.")
-    raise InstallerError("לא ניתן למצוא בפלט Android את שורת Device Owner; לא ניתן לאמת בעלות בבטחה.")
+    """Parse a complete Android device-policy dump without confusing profiles with device owners.
+
+    Ported from the supplied Switch installer: absence is accepted only when
+    the output is recognisably a complete device_policy dump.
+    """
+    lines = [line.rstrip() for line in output.splitlines()]
+    raw = "\n".join(lines).strip()
+    if not raw or len(lines) < 3:
+        raise InstallerError("פלט dumpsys device_policy ריק או חלקי.")
+
+    if re.search(r"(?i)can't find service|unknown service|permission denial|SecurityException|Failure calling service", raw):
+        raise InstallerError("Android חסמה את קריאת device_policy.")
+
+    looks_like_dump = (
+        re.search(r"(?i)Device\\s+Policy\\s+Manager\\s+state", raw)
+        or re.search(r"(?im)^\\s*Enabled\\s+Device\\s+Admins", raw)
+        or re.search(r"(?i)\\bDevice\\s+Admin\\s+Info\\b", raw)
+        or re.search(r"(?i)\\bmDeviceOwner\\b", raw)
+    )
+    if not looks_like_dump:
+        raise InstallerError("מבנה dumpsys device_policy אינו מזוהה.")
+
+    in_device_owner = False
+    for line in lines:
+        if re.search(r"(?i)^\\s*Device\\s+Owner\\b(?!\\s+Type\\s*:).*:?\\s*$", line):
+            in_device_owner = True
+        elif re.search(r"(?i)^\\s*(?:Profile\\s+Owner|Managed\\s+Profile)\\b.*:?\\s*$", line):
+            in_device_owner = False
+
+        if not in_device_owner and not re.search(r"(?i)\\bDeviceOwner\\b", line):
+            continue
+
+        match = (
+            re.search(r"(?i)admin\\s*=\\s*(?:ComponentInfo\\{)?([A-Za-z0-9_.]+)/", line)
+            or re.search(r"(?i)ComponentInfo\\{([A-Za-z0-9_.]+)/", line)
+            or re.search(r"(?i)^\\s*package\\s*[:=]\\s*([A-Za-z0-9_.]+)", line)
+        )
+        if match:
+            return [line.strip()]
+
+        # Explicit null/none in a Device Owner field is a positive no-owner result.
+        if in_device_owner and re.search(r"(?i)(?:null|none|<none>|no device owner)", line.split(":", 1)[-1].strip()):
+            return []
+
+    # A recognised, complete device_policy dump with no Device Owner block
+    # positively indicates that the device has no Device Owner.
+    return []
 
 
 def read_device_owners(serial):
