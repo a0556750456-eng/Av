@@ -208,7 +208,7 @@ class ProvisionTests(unittest.TestCase):
                      "10", "Accounts: 0", "package dump",
                  ]), \
                  mock.patch.object(installer, "device_provisioned_state", return_value="1"), \
-                 mock.patch.object(installer, "read_device_owners") as owners:
+                 mock.patch.object(installer, "read_device_owners", return_value=[]) as owners:
                 state.diagnose("abc")
             report = state.snapshot()["diagnostic"]
             self.assertIn("נמשיך לבדיקות ולפקודת DPM הרשמית", report)
