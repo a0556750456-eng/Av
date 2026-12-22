@@ -124,7 +124,12 @@ def parse_owners(output):
 
 
 def parse_policy_owners(output):
-    """Read the device-owner state from dumpsys device_policy output."""
+    """Parse modern and legacy Android 9-11 dumpsys device-policy formats.
+
+    An absent owner marker is treated as 'no owner' only when the legacy
+    Enabled Device Admins section is present and demonstrably empty.
+    Ambiguous output fails closed.
+    """
     lines = output.splitlines()
     for index, line in enumerate(lines):
         if re.search(r"(?i)device owner(?:\s*\(user\s+\d+\))?\s*:", line):
@@ -133,12 +138,30 @@ def parse_policy_owners(output):
                 return []
             if re.search(r"(?i)(?:ComponentInfo\{|admin=|[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)", value):
                 return [line.strip()]
-            # Some Android releases print the owner component on the next line.
-            for candidate in lines[index + 1:index + 4]:
+            for candidate in lines[index + 1:index + 5]:
                 if re.search(r"(?i)(?:ComponentInfo\{|admin=)", candidate):
                     return [candidate.strip()]
-            raise InstallerError("פורמט בעל המכשיר ב-dumpsys device_policy אינו מוכר; לא בוצע שינוי במכשיר.")
-    raise InstallerError("לא ניתן למצוא בפלט Android את שורת Device Owner; לא ניתן לאמת בעלות בבטחה.")
+                if re.search(r"(?i)^(?:Profile Owner|Enabled Device Admins|Constants:)", candidate.strip()):
+                    break
+            raise InstallerError("פורמט שורת Device Owner אינו מוכר; לא בוצע שינוי במכשיר.")
+
+    # Some Android 9-11/OEM builds omit the explicit owner field when none
+    # is configured. Their legacy admin section is still present.
+    for index, line in enumerate(lines):
+        if re.search(r"(?i)Enabled Device Admins\s*\(User\s+\d+[^)]*\)\s*:", line):
+            active_admins = []
+            for candidate in lines[index + 1:]:
+                stripped = candidate.strip()
+                if re.match(r"(?i)^(?:Constants:|Stats:|Device policy cache|Profile Owner|Device Owner)", stripped):
+                    break
+                if re.search(r"(?i)(?:admin=|ComponentInfo\{|DeviceOwner)", stripped):
+                    active_admins.append(stripped)
+            if not active_admins:
+                return []
+            raise InstallerError(
+                "נמצאו מנהלי מכשיר פעילים אך Android לא הציג מי מהם הוא בעל המכשיר. "
+                "לא ניתן לאמת בעלות בבטחה.")
+    raise InstallerError("פלט Android אינו מכיל מבנה מוכר לבדיקת Device Owner; לא ניתן לאמת בעלות בבטחה.")
 
 
 def preflight(serial):
@@ -424,32 +447,41 @@ class State:
                  message="בדיקת החיבור והחשבונות הושלמה.")
 
     def diagnose(self, serial):
-        """Collect read-only Android device-policy diagnostics; never changes device state."""
+        """Show a short Hebrew summary; diagnostics are read-only."""
         devices = parse_devices(command(["devices", "-l"]))
         if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
             raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר.")
-        sections = []
+        android = adb(serial, "shell", "getprop", "ro.build.version.release").strip() or "לא ידועה"
+        sections = [f"גרסת Android: {android}"]
         try:
-            owners = adb(serial, "shell", "dpm", "list-owners", timeout=60)
-            sections.append("=== dpm list-owners ===\n" + owners)
+            owners_output = adb(serial, "shell", "dpm", "list-owners", timeout=60)
+            owners = parse_owners(owners_output)
         except InstallerError as exc:
-            sections.append("=== dpm list-owners: הפקודה נכשלה ===\n" + str(exc))
-        try:
-            policy = adb(serial, "shell", "dumpsys", "device_policy", timeout=90)
-            sections.append("=== dumpsys device_policy ===\n" + policy[:16000])
-            if len(policy) > 16000:
-                sections.append("[הפלט קוצר ל-16,000 תווים]")
-        except InstallerError as exc:
-            sections.append("=== dumpsys device_policy: הפקודה נכשלה ===\n" + str(exc))
+            detail = str(exc).lower()
+            if "unknown command" in detail and "list-owners" in detail:
+                try:
+                    policy = adb(serial, "shell", "dumpsys", "device_policy", timeout=90)
+                    owners = parse_policy_owners(policy)
+                except InstallerError as parse_exc:
+                    owners = None
+                    sections.append("בדיקת בעלות: לא ניתן לאמת — " + str(parse_exc))
+            else:
+                owners = None
+                sections.append("בדיקת בעלות: נכשלה — " + str(exc))
+        if owners is not None:
+            if any(PACKAGE in owner for owner in owners):
+                sections.append("Device Owner: מנעול מוגדרת כבעלת המכשיר.")
+            elif owners:
+                sections.append("Device Owner: קיים בעל מכשיר אחר; לא ניתן להגדיר את מנעול במצב הנוכחי.")
+            else:
+                sections.append("Device Owner: עדיין לא הוגדר. אפשר להמשיך אם יתר תנאי המוכנות תקינים.")
         try:
             package = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
-            relevant = [line for line in package.splitlines()
-                        if re.search(r"(?i)(enabled=|installed=|User \d+:|manuldeviceadmin|deviceadmin|receiver)", line)]
-            sections.append("=== פרטי חבילת מנעול (שורות רלוונטיות) ===\n" +
-                            ("\n".join(relevant[:100]) if relevant else "לא נמצאו שורות רלוונטיות."))
+            admin, _services = find_components(package)
+            sections.append("רכיב מנהל המכשיר של מנעול: נמצא ב-APK (" + admin + ").")
         except InstallerError as exc:
-            sections.append("=== פרטי חבילת מנעול ===\n" + str(exc))
-        self.set(diagnostic="\n\n".join(sections))
+            sections.append("רכיב מנהל המכשיר של מנעול: " + str(exc))
+        self.set(diagnostic="\n".join(sections))
         self.set(message="האבחון הסתיים. לא בוצעו שינויים בטלפון.")
 
     def install(self, serial):
@@ -480,18 +512,13 @@ class State:
         _accounts, owners = preflight(serial)
         if not any(PACKAGE in owner for owner in owners):
             raise InstallerError("בעל המכשיר הוגדר לכאורה, אך האימות נכשל. בדקו את מצב המכשיר לפני ניסיון נוסף.")
-        self.set(message="מעניקים הרשאות מיוחדות ומפעילים נגישות…", progress=70)
-        granted, failed = provision_permissions(serial, dump)
-        self.set(message="פותחים את מנעול בטלפון…", progress=85)
+        self.set(message="אימות Device Owner הושלם. פותחים את מנעול בטלפון…", progress=85)
         output = adb(serial, "shell", "monkey", "-p", PACKAGE, "-c",
                      "android.intent.category.LAUNCHER", "1")
         if "Events injected: 1" not in output:
             raise InstallerError("מנעול הותקנה ובעל המכשיר הוגדר, אך לא ניתן היה לפתוח אותה: " + output)
-        message = ("מנעול הותקנה, הוגדרה כבעל המכשיר ונפתחה. "
-                   "הרשאות שהופעלו ואומתו: " + ", ".join(granted) + ".")
-        if failed:
-            message += (" לא הופעלו אוטומטית ויש לאשר ידנית בהגדרות הטלפון: "
-                        + ", ".join(failed) + ".")
+        message = ("ההתקנה הושלמה: מנעול הותקנה, הוגדרה ואומתה כבעלת המכשיר ונפתחה. "
+                   "לא שונו הגדרות נגישות, התראות או הרשאות מיוחדות; אפשר להפעיל ולבדוק אותן מתוך הטלפון.")
         self.set(progress=100, message=message, success=True)
 
     def poll_devices(self):
