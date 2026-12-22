@@ -81,7 +81,7 @@ class ProvisionTests(unittest.TestCase):
             if args[:3] == ("shell", "dpm", "list-owners"):
                 raise installer.InstallerError("usage: dpm\nError: unknown command 'list-owners'")
             if args[:3] == ("shell", "dumpsys", "device_policy"):
-                return "Device Owner: null\n"
+                return "Device Policy Manager state\nEnabled Device Admins: 0\nDevice Owner: null\n"
             raise AssertionError(args)
 
         with mock.patch.object(installer, "command",
