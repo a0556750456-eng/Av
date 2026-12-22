@@ -89,6 +89,21 @@ class ProvisionTests(unittest.TestCase):
              mock.patch.object(installer, "adb", side_effect=fake_adb):
             self.assertEqual(installer.preflight("abc"), ([], []))
 
+    def test_owner_detection_falls_back_when_list_owners_format_is_unrecognized(self):
+        def fake_adb(serial, *args, **kwargs):
+            if args[:3] == ("shell", "dpm", "list-owners"):
+                return "Android vendor-specific owner output"
+            if args[:3] == ("shell", "dumpsys", "device_policy"):
+                return ("Device Owner: admin=ComponentInfo{"
+                        "com.manul.lock/.admin.ManulDeviceAdminReceiver}\\n")
+            raise AssertionError(args)
+
+        with mock.patch.object(installer, "adb", side_effect=fake_adb):
+            self.assertEqual(
+                installer.read_device_owners("abc"),
+                ["Device Owner: admin=ComponentInfo{com.manul.lock/.admin.ManulDeviceAdminReceiver}"],
+            )
+
     def test_readiness_check_allows_unverified_owner_but_keeps_install_gate(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
@@ -147,7 +162,8 @@ class ProvisionTests(unittest.TestCase):
                 return ""
 
             owner = f"User  0: admin={installer.ADMIN[1]},DeviceOwner"
-            with mock.patch.object(installer, "preflight",
+            with mock.patch.object(installer, "android_sdk_version", return_value=28), \
+                 mock.patch.object(installer, "preflight",
                                    side_effect=[([], []), ([], [owner])]), \
                  mock.patch.object(installer, "adb", side_effect=fake_adb):
                 state.install("abc")
@@ -187,7 +203,8 @@ class ProvisionTests(unittest.TestCase):
             state.select_file(path, "app.apk")
             responses = ["Success", "\n".join([installer.ADMIN[0], *installer.SERVICES[0]]),
                          "Success: Device owner set"]
-            with mock.patch.object(installer, "preflight",
+            with mock.patch.object(installer, "android_sdk_version", return_value=28), \
+                 mock.patch.object(installer, "preflight",
                                    side_effect=[([], []), ([], [])]), \
                  mock.patch.object(installer, "adb", side_effect=responses):
                 with self.assertRaises(installer.InstallerError):
