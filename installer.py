@@ -461,7 +461,10 @@ class State:
         if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
             raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר.")
 
-        lines = ["סיכום אבחון — לא בוצעו שינויים בטלפון."]
+        lines = [
+            "סיכום אבחון — לא בוצעו שינויים בטלפון.",
+            "שיטת התקנה: ADB בלבד. המתקין אינו יוצר QR ואינו משנה את אפליקציית מנעול.",
+        ]
         try:
             sdk = android_sdk_version(serial)
             release = adb(serial, "shell", "getprop", "ro.build.version.release", timeout=10).strip()
@@ -478,9 +481,11 @@ class State:
             provisioned = device_provisioned_state(serial)
             lines.append(
                 "הגדרה ראשונית של Android: "
-                + ("כבר הושלמה — אי אפשר להגדיר Device Owner במצב הנוכחי. "
-                   "נדרש איפוס יצרן, ורק לאחריו להפעיל את המתקין לפני השלמת ההגדרה."
-                   if provisioned == "1" else "טרם הושלמה — תנאי זה תקין.")
+                + ("כבר הושלמה — מסלול ADB של המתקין אינו יכול להגדיר Device Owner במצב הזה. "
+                   "אין במתקין מסלול QR, ואין לבצע איפוס נוסף לפי ההודעה הזו. "
+                   "עוצרים כאן; נדרש מסלול הרשמה נתמך על ידי יצרן המכשיר."
+                   if provisioned == "1" else "טרם הושלמה — אך ניפוי USB ואישור ADB חייבים להיות זמינים כבר בשלב הזה. "
+                   "המתקין אינו יכול להפעיל אותם מתוך אשף ההגדרה.")
             )
         except InstallerError as exc:
             lines.append("מצב ההגדרה הראשונית: לא ניתן לאמת. " + str(exc))
@@ -538,9 +543,10 @@ class State:
         provisioned = device_provisioned_state(serial)
         if provisioned == "1":
             raise InstallerError(
-                "המכשיר כבר סיים את ההגדרה הראשונית של Android. "
-                "הסרת חשבון Google לבדה אינה מספיקה להגדרת Device Owner. "
-                "יש לבצע איפוס להגדרות יצרן ולהריץ את המתקין לפני השלמת ההגדרה הראשונית."
+                "לא ניתן להגדיר Device Owner: ההגדרה הראשונית של Android כבר הושלמה. "
+                "המתקין הזה פועל דרך ADB בלבד, ותמיכת QR הוסרה מאפליקציית מנעול. "
+                "אין דרך להמשיך במסלול הזה ואין לבצע איפוס נוסף על סמך ההודעה הזו. "
+                "נדרש מסלול הרשמה אחר שנתמך במפורש על ידי יצרן המכשיר."
             )
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
