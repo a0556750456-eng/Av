@@ -198,7 +198,7 @@ class ProvisionTests(unittest.TestCase):
             with self.assertRaises(installer.InstallerError):
                 installer.provision_permissions("abc", dump)
 
-    def test_diagnose_skips_noisy_owner_probe_after_setup_is_complete(self):
+    def test_diagnose_still_checks_owner_after_setup_is_complete(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
             with mock.patch.object(installer, "command",
@@ -211,12 +211,12 @@ class ProvisionTests(unittest.TestCase):
                  mock.patch.object(installer, "read_device_owners") as owners:
                 state.diagnose("abc")
             report = state.snapshot()["diagnostic"]
-            self.assertIn("אי אפשר להגדיר Device Owner במצב הנוכחי", report)
-            self.assertIn("הבדיקה דולגה", report)
+            self.assertIn("נמשיך לבדיקות ולפקודת DPM הרשמית", report)
+            self.assertIn("Device Owner: לא מוגדר", report)
             self.assertNotIn("usage: dpm", report)
-            owners.assert_not_called()
+            owners.assert_called_once_with("abc")
 
-    def test_install_rejects_already_provisioned_android_device(self):
+    def test_install_does_not_preemptively_reject_completed_setup_flag(self):
         with tempfile.TemporaryDirectory() as directory:
             state = installer.State(directory)
             path = Path(directory) / "app.apk"
@@ -225,9 +225,9 @@ class ProvisionTests(unittest.TestCase):
             with mock.patch.object(installer, "android_sdk_version", return_value=28), \
                  mock.patch.object(installer, "device_provisioned_state", return_value="1"), \
                  mock.patch.object(installer, "preflight") as preflight:
-                with self.assertRaisesRegex(installer.InstallerError, "איפוס להגדרות יצרן"):
+                with self.assertRaisesRegex(installer.InstallerError, "נמצאו חשבונות"):
                     state.install("abc")
-                preflight.assert_not_called()
+                preflight.assert_called_once_with("abc")
 
     def test_device_owner_verification_failure_is_not_success(self):
         with tempfile.TemporaryDirectory() as directory:
