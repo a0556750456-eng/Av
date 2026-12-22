@@ -225,7 +225,7 @@ class ProvisionTests(unittest.TestCase):
             with mock.patch.object(installer, "android_sdk_version", return_value=28), \
                  mock.patch.object(installer, "device_provisioned_state", return_value="1"), \
                  mock.patch.object(installer, "preflight") as preflight:
-                with self.assertRaisesRegex(installer.InstallerError, "איפוס להגדרות יצרן"):
+                with self.assertRaisesRegex(installer.InstallerError, "אין לבצע איפוס נוסף"):
                     state.install("abc")
                 preflight.assert_not_called()
 
