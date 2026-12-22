@@ -484,9 +484,8 @@ class State:
             provisioned = device_provisioned_state(serial)
             lines.append(
                 "הגדרה ראשונית של Android: "
-                + ("כבר הושלמה — אי אפשר להגדיר Device Owner במצב הנוכחי. "
-                   "נדרש איפוס יצרן, ורק לאחריו להפעיל את המתקין לפני השלמת ההגדרה."
-                   if provisioned == "1" else "טרם הושלמה — תנאי זה תקין.")
+                + ("Android מדווחת שההגדרה הושלמה; נמשיך לבדיקות ולפקודת DPM הרשמית."
+                   if provisioned == "1" else "Android מדווחת שההגדרה טרם הושלמה.")
             )
         except InstallerError as exc:
             lines.append("מצב ההגדרה הראשונית: לא ניתן לאמת. " + str(exc))
@@ -542,12 +541,9 @@ class State:
                 f"זוהתה גרסה {release or 'לא ידועה'} (API {sdk})."
             )
         provisioned = device_provisioned_state(serial)
-        if provisioned == "1":
-            raise InstallerError(
-                "המכשיר כבר סיים את ההגדרה הראשונית של Android. "
-                "הסרת חשבון Google לבדה אינה מספיקה להגדרת Device Owner. "
-                "יש לבצע איפוס להגדרות יצרן ולהריץ את המתקין לפני השלמת ההגדרה הראשונית."
-            )
+        # Match the proven Switch installer flow: device_provisioned is diagnostic
+        # only. Do not reject the device here; Android's official dpm command is
+        # authoritative and will return the actual OEM/platform refusal reason.
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
                          "ok": not owners and not accounts})
