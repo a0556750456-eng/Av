@@ -499,20 +499,15 @@ class State:
         except InstallerError as exc:
             lines.append("בדיקת חשבונות: לא הושלמה. " + str(exc))
 
-        if provisioned == "1":
-            # Device Owner provisioning is already blocked by the completed
-            # setup wizard. Avoid a noisy, irrelevant OEM-specific dpm probe.
-            lines.append("Device Owner: לא ניתן להגדיר במצב הנוכחי; הבדיקה דולגה כי ההגדרה הראשונית כבר הושלמה.")
-        else:
-            try:
-                owners = read_device_owners(serial)
-                lines.append(
-                    "Device Owner: "
-                    + ("לא מוגדר — אפשר להמשיך אם שאר התנאים תקינים."
-                       if not owners else "כבר מוגדר: " + " | ".join(owners))
-                )
-            except InstallerError as exc:
-                lines.append("בדיקת Device Owner: לא ניתן לאמת. " + str(exc))
+        try:
+            owners = read_device_owners(serial)
+            lines.append(
+                "Device Owner: "
+                + ("לא מוגדר — אפשר לנסות את פקודת Android הרשמית אם שאר התנאים תקינים."
+                   if not owners else "כבר מוגדר: " + " | ".join(owners))
+            )
+        except InstallerError as exc:
+            lines.append("בדיקת Device Owner: לא ניתן לאמת. " + str(exc))
 
         try:
             package = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
