@@ -141,22 +141,53 @@ def parse_policy_owners(output):
     raise InstallerError("לא ניתן למצוא בפלט Android את שורת Device Owner; לא ניתן לאמת בעלות בבטחה.")
 
 
+def read_device_owners(serial):
+    """Read Device Owner state across Android 9/10 OEM variations.
+
+    Some Android builds expose dpm list-owners but return a format this
+    installer cannot parse. In that case, retry using the stable
+    dumpsys device_policy representation instead of treating the device
+    as unverified immediately.
+    """
+    primary_error = ""
+    try:
+        owners_output = adb(serial, "shell", "dpm", "list-owners", timeout=60)
+        try:
+            return parse_owners(owners_output)
+        except InstallerError as exc:
+            primary_error = str(exc)
+    except InstallerError as exc:
+        detail = str(exc).lower()
+        if "unknown command" not in detail or "list-owners" not in detail:
+            raise
+        primary_error = str(exc)
+
+    policy_dump = adb(serial, "shell", "dumpsys", "device_policy", timeout=60)
+    try:
+        return parse_policy_owners(policy_dump)
+    except InstallerError as exc:
+        raise InstallerError(
+            "לא ניתן לאמת את מצב Device Owner. "
+            "גם dpm list-owners וגם dumpsys device_policy החזירו פורמט לא מזוהה. "
+            f"פירוט dpm: {primary_error}. פירוט device_policy: {exc}"
+        ) from exc
+
+
+def android_sdk_version(serial):
+    value = adb(serial, "shell", "getprop", "ro.build.version.sdk", timeout=10).strip()
+    if not value.isdigit():
+        raise InstallerError("לא ניתן לזהות את גרסת Android של המכשיר דרך ADB.")
+    return int(value)
+
+
 def preflight(serial):
     devices = parse_devices(command(["devices", "-l"]))
     if not any(d["serial"] == serial and d["state"] == "device" for d in devices):
         raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר. חברו אותו ואשרו את הבקשה בטלפון.")
     accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
-    try:
-        owners = parse_owners(adb(serial, "shell", "dpm", "list-owners"))
-    except InstallerError as exc:
-        # list-owners is absent on several Android releases. Fall back only for
-        # that specific unsupported-command response, not for transport/errors.
-        detail = str(exc).lower()
-        if "unknown command" not in detail or "list-owners" not in detail:
-            raise
-        policy_dump = adb(serial, "shell", "dumpsys", "device_policy", timeout=60)
-        owners = parse_policy_owners(policy_dump)
+    owners = read_device_owners(serial)
     return accounts, owners
+
 
 def preflight_check(serial):
     """Run non-destructive readiness checks; owner parsing is informational here."""
@@ -165,20 +196,9 @@ def preflight_check(serial):
         raise InstallerError("המכשיר התנתק או שאישור ניפוי USB חסר. חברו אותו ואשרו את הבקשה בטלפון.")
     accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
     try:
-        owners_output = adb(serial, "shell", "dpm", "list-owners")
-        try:
-            owners = parse_owners(owners_output)
-        except InstallerError as exc:
-            return accounts, [], False, str(exc)
+        owners = read_device_owners(serial)
     except InstallerError as exc:
-        detail = str(exc).lower()
-        if "unknown command" not in detail or "list-owners" not in detail:
-            raise
-        policy_dump = adb(serial, "shell", "dumpsys", "device_policy", timeout=60)
-        try:
-            owners = parse_policy_owners(policy_dump)
-        except InstallerError as parse_exc:
-            return accounts, [], False, str(parse_exc)
+        return accounts, [], False, str(exc)
     return accounts, owners, True, ""
 
 
@@ -457,6 +477,13 @@ class State:
         if not apk or not Path(apk).is_file():
             raise InstallerError("יש לבחור קובץ APK לפני ההתקנה.")
         self.set(message="בודקים את מצב המכשיר…", checks=None)
+        sdk = android_sdk_version(serial)
+        if sdk not in (28, 29):
+            release = adb(serial, "shell", "getprop", "ro.build.version.release", timeout=10).strip()
+            raise InstallerError(
+                f"המתקין הזה מיועד כרגע ל-Android 9 ו-10. "
+                f"זוהתה גרסה {release or 'לא ידועה'} (API {sdk})."
+            )
         accounts, owners = preflight(serial)
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
                          "ok": not owners and not accounts})
@@ -474,12 +501,18 @@ class State:
         dump = adb(serial, "shell", "dumpsys", "package", PACKAGE, timeout=60)
         admin, _services = find_components(dump)
         output = adb(serial, "shell", "dpm", "set-device-owner", admin, timeout=60)
-        if "success" not in output.lower():
-            raise InstallerError("הגדרת בעל המכשיר לא אושרה: " + output)
-        self.set(owner_set=True)
+        # Do not trust localized/vendor-specific success text. The authoritative
+        # result is the Device Owner state read back from Android itself.
         _accounts, owners = preflight(serial)
-        if not any(PACKAGE in owner for owner in owners):
-            raise InstallerError("בעל המכשיר הוגדר לכאורה, אך האימות נכשל. בדקו את מצב המכשיר לפני ניסיון נוסף.")
+        expected = normalize_component(admin)
+        owner_confirmed = any(expected in normalize_component(owner) for owner in owners)
+        if not owner_confirmed:
+            raise InstallerError(
+                "Android לא אישרה את הגדרת מנעול כ-Device Owner. "
+                "הפקודה החזירה: " + (output or "(ללא פלט)") +
+                ". בדקו שהמכשיר עדיין בשלב הגדרה ראשוני ושאין בו בעל מכשיר אחר."
+            )
+        self.set(owner_set=True)
         self.set(message="מעניקים הרשאות מיוחדות ומפעילים נגישות…", progress=70)
         granted, failed = provision_permissions(serial, dump)
         self.set(message="פותחים את מנעול בטלפון…", progress=85)
