@@ -112,6 +112,48 @@ def parse_accounts(output):
     return sections
 
 
+
+def parse_users(output):
+    """Parse Android users and work profiles; unknown output must not look safe."""
+    users = []
+    for match in re.finditer(r"UserInfo\\{(?P<id>\\d+):(?P<name>[^:]*):(?P<flags>[0-9a-fA-F]+)\\}", output):
+        flags = int(match.group("flags"), 16)
+        if flags & 0x20:
+            kind = "פרופיל עבודה"
+        elif flags & 0x04:
+            kind = "אורח"
+        elif flags & 0x08:
+            kind = "משתמש מוגבל"
+        elif flags & 0x01:
+            kind = "משתמש ראשי"
+        else:
+            kind = "משתמש נוסף"
+        users.append({"id": int(match.group("id")), "name": match.group("name").strip(), "kind": kind})
+    if not users:
+        raise InstallerError("Android לא החזירה רשימת משתמשים שניתן לזהות; לא ניתן לוודא מוכנות.")
+    return users
+
+
+def device_users(serial):
+    return parse_users(adb(serial, "shell", "pm", "list", "users", timeout=30))
+
+
+def open_account_settings(serial):
+    """Open the account screen using the same ordered intents as Switch Installer."""
+    attempts = [
+        ("shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"),
+        ("shell", "am", "start", "-n", r"com.android.settings/.Settings\\$AccountDashboardActivity"),
+        ("shell", "am", "start", "-a", "android.settings.SETTINGS"),
+    ]
+    for args in attempts:
+        try:
+            adb(serial, *args, timeout=20)
+            return True
+        except InstallerError:
+            continue
+    return False
+
+
 def parse_owners(output):
     match = re.search(r"(?m)^\s*(\d+)\s+owners?:\s*$", output)
     if not match:
@@ -450,10 +492,41 @@ class State:
     def check(self, serial):
         self.set(checks=None, message="בודקים חיבור וחשבונות; אימות הבעלות הוא מידע בלבד בשלב זה…")
         accounts, owners, owner_verified, owner_error = preflight_check(serial)
+        users = device_users(serial)
+        extra_users = [u for u in users if u["id"] != 0]
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
+                         "users": users, "extra_users": extra_users,
                          "owner_verified": owner_verified, "owner_error": owner_error,
-                         "ok": not accounts},
+                         "ok": not accounts and not extra_users},
                  message="בדיקת החיבור והחשבונות הושלמה.")
+
+
+    def prepare_accounts(self, serial):
+        """Open Android account settings and wait for the user to remove accounts."""
+        accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
+        if not accounts:
+            self.set(checks={"serial": serial, "accounts": [], "owners": [],
+                             "owner_verified": False, "owner_error": "",
+                             "ok": True, "users": device_users(serial)})
+            self.set(message="לא נמצאו חשבונות. בדיקת המשתמשים הושלמה.")
+            return
+        opened = open_account_settings(serial)
+        if not opened:
+            raise InstallerError("לא ניתן לפתוח את מסך החשבונות אוטומטית. פתחו בטלפון: הגדרות ← חשבונות.")
+        self.set(message="מסך החשבונות נפתח בטלפון. הסירו שם את החשבונות; המתקין בודק אוטומטית עד 5 דקות.")
+        deadline = time.monotonic() + 300
+        last_count = len(accounts)
+        while time.monotonic() < deadline:
+            time.sleep(3)
+            accounts = parse_accounts(adb(serial, "shell", "dumpsys", "account", timeout=60))
+            if not accounts:
+                self.set(message="כל החשבונות הוסרו. אפשר לבצע שוב בדיקת מוכנות.")
+                return
+            if len(accounts) != last_count:
+                last_count = len(accounts)
+                self.set(message=f"נותרו {last_count} חשבונות. הסירו אותם במסך שנפתח בטלפון.")
+        raise InstallerError(f"נותרו {len(accounts)} חשבונות. לא בוצעה התקנה; הסירו אותם ונסו שוב.")
+
 
     def diagnose(self, serial):
         """Collect a short, readable readiness report without changing the device."""
@@ -549,8 +622,15 @@ class State:
                 "נדרש מסלול הרשמה אחר שנתמך במפורש על ידי יצרן המכשיר."
             )
         accounts, owners = preflight(serial)
+        users = device_users(serial)
+        extra_users = [u for u in users if u["id"] != 0]
         self.set(checks={"serial": serial, "accounts": accounts, "owners": owners,
-                         "ok": not owners and not accounts})
+                         "users": users, "extra_users": extra_users,
+                         "ok": not owners and not accounts and not extra_users})
+        if extra_users:
+            summary = ", ".join(f'{u["kind"]} (מזהה {u["id"]})' for u in extra_users)
+            raise InstallerError("במכשיר קיים משתמש או פרופיל נוסף: " + summary +
+                                 ". הסרתו עלולה למחוק את הנתונים שבו; המתקין לא ימחק משתמשים.")
         if accounts:
             raise InstallerError("נמצאו חשבונות במכשיר. כדי למנוע בעיות בהגדרת הניהול, יש להסיר אותם ידנית ולבדוק שוב.")
         if owners:
@@ -711,14 +791,18 @@ class Handler(BaseHTTPRequestHandler):
                         state.close_requested = time.monotonic()
                 elif self.path == "/api/download":
                     state.start_job("download", state.download)
-                elif self.path in ("/api/check", "/api/install", "/api/diagnose"):
+                elif self.path in ("/api/check", "/api/install", "/api/diagnose", "/api/prepare-accounts"):
                     serial = body.get("serial")
                     if not isinstance(serial, str) or not any(
                         d["serial"] == serial and d["state"] == "device" for d in state.snapshot()["devices"]
                     ):
                         raise InstallerError("יש לבחור מכשיר מחובר ומאושר.")
-                    job = "check" if self.path == "/api/check" else "diagnose" if self.path == "/api/diagnose" else "install"
-                    action = state.check if job == "check" else state.diagnose if job == "diagnose" else state.install
+                    job = ("check" if self.path == "/api/check" else
+                           "diagnose" if self.path == "/api/diagnose" else
+                           "prepare_accounts" if self.path == "/api/prepare-accounts" else "install")
+                    action = (state.check if job == "check" else
+                              state.diagnose if job == "diagnose" else
+                              state.prepare_accounts if job == "prepare_accounts" else state.install)
                     state.start_job(job, action, serial)
                 else:
                     return self.reply(404, {"error": "Not found"})
