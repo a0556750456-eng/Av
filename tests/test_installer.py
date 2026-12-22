@@ -45,9 +45,9 @@ class ParsingTests(unittest.TestCase):
 
     def test_policy_dump_owner_detection(self):
         self.assertEqual(installer.parse_policy_owners(
-            "Device Owner: null\nProfile Owner (User 10): admin=ComponentInfo{work/.Admin}\n"), [])
+            "Device Policy Manager state\nEnabled Device Admins: 0\nDevice Owner: null\nProfile Owner (User 10): admin=ComponentInfo{work/.Admin}\n"), [])
         self.assertEqual(installer.parse_policy_owners(
-            "Device Owner: admin=ComponentInfo{com.example/.Admin}\n"), [
+            "Device Policy Manager state\nEnabled Device Admins: 1\nDevice Owner: admin=ComponentInfo{com.example/.Admin}\n"), [
                 "Device Owner: admin=ComponentInfo{com.example/.Admin}"])
         with self.assertRaises(installer.InstallerError):
             installer.parse_policy_owners("Device Policy Manager state\n")
@@ -94,7 +94,7 @@ class ProvisionTests(unittest.TestCase):
             if args[:3] == ("shell", "dpm", "list-owners"):
                 return "Android vendor-specific owner output"
             if args[:3] == ("shell", "dumpsys", "device_policy"):
-                return ("Device Owner: admin=ComponentInfo{"
+                return ("Device Policy Manager state\nEnabled Device Admins: 1\nDevice Owner: admin=ComponentInfo{"
                         "com.manul.lock/.admin.ManulDeviceAdminReceiver}\n")
             raise AssertionError(args)
 
